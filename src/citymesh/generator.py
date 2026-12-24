@@ -489,8 +489,11 @@ def _build_building(
 
     if style == "setback_skyscraper":
         t1_h = h * float(rng.uniform(0.55, 0.72))
-        mb.add_box(cx, cz, y0, w, d, t1_h, wall_mat, top_mat="roof")
-        mb.add_window_bands(cx, cz, y0, w, d, t1_h, win_mat, floor_step=2.5, band_h=0.78)
+        # If the small upper tier is omitted, the one remaining body
+        # must still reach the planned roof carrying the penthouse.
+        body_h = h if h - t1_h <= 3.0 else t1_h
+        mb.add_box(cx, cz, y0, w, d, body_h, wall_mat, top_mat="roof")
+        mb.add_window_bands(cx, cz, y0, w, d, body_h, win_mat, floor_step=2.5, band_h=0.78)
         mb.shadows.append(ShadowFootprint(cx, cz, w, d, h))
 
         rem_h = h - t1_h
