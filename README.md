@@ -1,0 +1,97 @@
+# citymesh
+
+**Commercial-use, MIT-licensed procedural 3D city & district mesh generator** built in pure Python + NumPy.
+
+Generate complete 3D urban blocks — roads, sidewalks, plazas, waterways, multi-story architecture, roofs, glowing windows, streetlamps, trees, and skybridges — from a single deterministic seed, and export directly to **binary glTF 2.0 (`.glb`)** and **Wavefront (`.obj` + `.mtl`)** ready to drag-and-drop into **Blender, Unity, Unreal Engine, Godot, or Three.js**.
+
+![citymesh 3D turntable demo](docs/demo.gif)
+
+---
+
+## Six Architectural District Presets
+
+![citymesh 6-preset proof sheet](docs/proof-sheet.png)
+
+| Preset | Architectural Style | Default Lighting | Highlights |
+| --- | --- | --- | --- |
+| `tokyo-shinjuku` | Setback skyscrapers | Dusk | Rooftop mechanical penthouses, illuminated window bands, vertical neon signs, arterial avenues |
+| `kyoto-machiya` | Traditional wooden townhouses | Golden Hour | Overhanging tiled gable roofs, stone-lined canal with arched bridges, warm paper lanterns, sakura trees |
+| `manhattan-midtown` | Art-Deco & steel-glass towers | Day | Stepped limestone/glass skyscrapers with metallic spires surrounding a central green park plaza |
+| `cyberpunk-neon` | Brutalist night megablocks | Night | Towering monoliths, cyan/magenta neon crown trims, billboards, rooftop beacons, elevated skybridges |
+| `european-oldtown` | Historic pitched-roof blocks | Day | Terracotta hipped & gable roofs, warm plaster facades, cobblestone square with landmark clocktower |
+| `desert-oasis` | Terraced sandstone citadel | Golden Hour | Stepped adobe compounds, domed sanctuary landmark, turquoise oasis basin, radiating palm clusters |
+
+---
+
+## Quick Start
+
+```bash
+pip install -e .
+```
+
+### Export Commercial-Use 3D Meshes (`.glb` & `.obj`)
+
+```bash
+# Export binary glTF 2.0 (.glb) with PBR materials & outward normals
+citymesh export --preset tokyo-shinjuku --seed 101 --format glb -o shinjuku.glb
+
+# Export both .glb and Wavefront .obj + .mtl
+citymesh export --preset kyoto-machiya --seed 202 --grid 6 --format both -o kyoto.glb
+
+# Render a CPU 3D perspective preview PNG
+citymesh render --preset cyberpunk-neon --width 1280 --height 720 -o cyberpunk.png
+
+# List all presets
+citymesh list
+```
+
+### Launch the Local Dark-Mode Web Studio
+
+```bash
+citymesh studio --port 8765
+```
+
+Open `http://127.0.0.1:8765/` to tweak **Preset**, **Seed**, **Grid Size**, **Building Density**, **Max Height Scale**, **Time of Day**, and **Camera Angle** with live 3D previews and one-click `.glb`, `.obj`, `.mtl`, and `.png` downloads.
+
+---
+
+## Importing into 3D Engines
+
+All exported meshes use standard **right-handed Y-up coordinates** (1 unit = 1 meter), clean outward-facing CCW triangle winding, unit vertex normals, and PBR `metallicRoughness` + `emissiveFactor` materials:
+
+- **Blender**: `File -> Import -> glTF 2.0 (.glb/.gltf)` (recommended — preserves PBR + emissive materials automatically) or `Wavefront (.obj)`.
+- **Unity**: Drag `.glb` (with `glTFast` / `UnityGLTF`) or `.obj` + `.mtl` directly into `Assets/`.
+- **Unreal Engine**: Drag `.glb` into the Content Browser (native glTF importer enabled by default in UE5).
+- **Godot 4**: Drop `.glb` into `res://` — materials and emissive windows import out of the box.
+- **Three.js**: Load directly with `GLTFLoader`:
+  ```js
+  import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+  new GLTFLoader().load("/shinjuku.glb", (gltf) => scene.add(gltf.scene));
+  ```
+
+---
+
+## Python API
+
+```python
+from citymesh import CityParams, export_glb, export_obj_mtl, generate_city, render_city
+
+city = generate_city(CityParams(preset="european-oldtown", seed=505, grid_size=5))
+export_glb(city, "oldtown.glb")
+export_obj_mtl(city, "oldtown.obj")
+render_city(city, width=960, height=600).save("oldtown.png")
+```
+
+---
+
+## Development & Verification
+
+```bash
+pip install -e ".[dev]"
+ruff check .
+pytest
+```
+
+## License
+
+MIT License — free for commercial and non-commercial use, modification, and redistribution. See [LICENSE](LICENSE).

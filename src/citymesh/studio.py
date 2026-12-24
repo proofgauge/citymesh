@@ -1,0 +1,371 @@
+"""Dark-mode local web studio for interactive 3D city generation and GLB/OBJ export."""
+
+from __future__ import annotations
+
+import io
+import json
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from .exporter import build_glb_bytes, build_obj_mtl_strings
+from .generator import CityParams, generate_city
+from .presets import TIME_OF_DAY, list_presets
+from .renderer import render_city
+
+STUDIO_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>citymesh studio — Procedural 3D City Generator</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #131926;
+    --border: #253147;
+    --text: #e8eef8;
+    --muted: #8ea0bc;
+    --accent: #38bdf8;
+    --accent2: #22c55e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); display: grid;
+    grid-template-columns: 330px 1fr; min-height: 100vh;
+  }
+  aside {
+    background: var(--panel); border-right: 1px solid var(--border);
+    padding: 20px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto;
+  }
+  h1 { margin: 0; font-size: 20px; letter-spacing: 0.02em; }
+  .tag { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  label { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  label strong { color: var(--text); font-weight: 600; }
+  select, input[type="number"], input[type="range"] { width: 100%; }
+  select, input[type="number"] {
+    background: #0d1320; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 7px 9px; font-size: 13px;
+  }
+  .row { display: flex; gap: 8px; }
+  .btn {
+    background: #1d283d; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px 12px; font-size: 13px; font-weight: 600;
+    cursor: pointer; text-align: center; text-decoration: none; display: inline-block;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn-primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  .btn-primary:hover { background: #0369a1; }
+  .downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+  main {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 22px; gap: 14px;
+  }
+  #preview {
+    max-width: 100%; max-height: 76vh; border-radius: 10px;
+    border: 1px solid var(--border); box-shadow: 0 18px 48px rgba(0,0,0,0.55);
+  }
+  .stats {
+    display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--muted);
+    background: var(--panel); border: 1px solid var(--border);
+    padding: 10px 16px; border-radius: 8px;
+  }
+  .stats span b { color: var(--accent); }
+</style>
+</head>
+<body>
+<aside>
+  <div>
+    <h1>citymesh studio</h1>
+    <div class="tag">MIT Commercial-Use 3D City Generator</div>
+  </div>
+
+  <div>
+    <label><span>Architectural Preset</span></label>
+    <select id="preset"></select>
+  </div>
+
+  <div>
+    <label><span>Seed</span></label>
+    <div class="row">
+      <input id="seed" type="number" value="101" min="0" max="999999" />
+      <button class="btn" id="randBtn" type="button">Random</button>
+    </div>
+  </div>
+
+  <div>
+    <label><span>Grid Size</span><strong id="gridVal">5x5</strong></label>
+    <input id="grid" type="range" min="3" max="8" step="1" value="5" />
+  </div>
+
+  <div>
+    <label><span>Building Density</span><strong id="densVal">0.90</strong></label>
+    <input id="density" type="range" min="0.30" max="1.00" step="0.05" value="0.90" />
+  </div>
+
+  <div>
+    <label><span>Max Height Scale</span><strong id="heightVal">1.00x</strong></label>
+    <input id="height" type="range" min="0.50" max="2.00" step="0.10" value="1.00" />
+  </div>
+
+  <div>
+    <label><span>Time of Day</span></label>
+    <select id="tod">
+      <option value="day">Day</option>
+      <option value="golden">Golden Hour</option>
+      <option value="dusk" selected>Dusk</option>
+      <option value="night">Night</option>
+    </select>
+  </div>
+
+  <div>
+    <label><span>Camera Azimuth</span><strong id="azVal">38°</strong></label>
+    <input id="azimuth" type="range" min="0" max="355" step="5" value="38" />
+  </div>
+
+  <div>
+    <label><span>Camera Elevation</span><strong id="elVal">31°</strong></label>
+    <input id="elevation" type="range" min="15" max="65" step="2" value="31" />
+  </div>
+
+  <div class="downloads">
+    <a class="btn btn-primary" id="dlGlb" href="#">Download .GLB</a>
+    <a class="btn" id="dlObj" href="#">Download .OBJ</a>
+    <a class="btn" id="dlMtl" href="#">Download .MTL</a>
+    <a class="btn" id="dlPng" href="#">Download .PNG</a>
+  </div>
+</aside>
+
+<main>
+  <img id="preview" alt="3D City Preview" />
+  <div class="stats" id="stats">Loading city mesh…</div>
+</main>
+
+<script>
+let presets = [];
+const el = id => document.getElementById(id);
+
+function queryStr() {
+  const p = new URLSearchParams({
+    preset: el("preset").value,
+    seed: el("seed").value,
+    grid: el("grid").value,
+    density: el("density").value,
+    height: el("height").value,
+    tod: el("tod").value,
+    azimuth: el("azimuth").value,
+    elevation: el("elevation").value,
+  });
+  return p.toString();
+}
+
+let timer = null;
+function scheduleRefresh() {
+  el("gridVal").textContent = el("grid").value + "x" + el("grid").value;
+  el("densVal").textContent = Number(el("density").value).toFixed(2);
+  el("heightVal").textContent = Number(el("height").value).toFixed(2) + "x";
+  el("azVal").textContent = el("azimuth").value + "°";
+  el("elVal").textContent = el("elevation").value + "°";
+  clearTimeout(timer);
+  timer = setTimeout(refresh, 140);
+}
+
+async function refresh() {
+  const qs = queryStr();
+  el("preview").src = "/api/render?" + qs + "&t=" + Date.now();
+  el("dlGlb").href = "/api/export.glb?" + qs;
+  el("dlObj").href = "/api/export.obj?" + qs;
+  el("dlMtl").href = "/api/export.mtl?" + qs;
+  el("dlPng").href = "/api/render?" + qs + "&download=1";
+  const res = await fetch("/api/stats?" + qs);
+  const st = await res.json();
+  el("stats").innerHTML =
+    "<span>Vertices <b>" + st.vertex_count.toLocaleString() + "</b></span>" +
+    "<span>Triangles <b>" + st.triangle_count.toLocaleString() + "</b></span>" +
+    "<span>Buildings <b>" + st.building_count + "</b></span>" +
+    "<span>Trees <b>" + st.tree_count + "</b></span>" +
+    "<span>Lamps <b>" + st.lamp_count + "</b></span>";
+}
+
+async function init() {
+  const res = await fetch("/api/presets");
+  presets = await res.json();
+  const sel = el("preset");
+  for (const p of presets) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.title;
+    sel.appendChild(opt);
+  }
+  sel.addEventListener("change", () => {
+    const p = presets.find(x => x.id === sel.value);
+    if (p) {
+      el("seed").value = p.default_seed;
+      el("grid").value = p.default_grid;
+      el("density").value = p.density;
+      el("tod").value = p.default_time;
+      el("azimuth").value = Math.round(p.camera_azimuth);
+      el("elevation").value = Math.round(p.camera_elevation);
+    }
+    scheduleRefresh();
+  });
+  el("randBtn").addEventListener("click", () => {
+    el("seed").value = Math.floor(Math.random() * 99999);
+    scheduleRefresh();
+  });
+  for (const id of ["seed", "grid", "density", "height", "tod", "azimuth", "elevation"]) {
+    el(id).addEventListener("input", scheduleRefresh);
+  }
+  scheduleRefresh();
+}
+init();
+</script>
+</body>
+</html>
+"""
+
+
+def _parse_params(qs: dict[str, list[str]]) -> tuple[CityParams, float | None, float | None]:
+    def first(key: str, default: str | None = None) -> str | None:
+        vals = qs.get(key)
+        return vals[0] if vals else default
+
+    preset = first("preset", "tokyo-shinjuku") or "tokyo-shinjuku"
+    seed = int(first("seed")) if first("seed") is not None else None
+    grid = int(first("grid")) if first("grid") is not None else None
+    density = float(first("density")) if first("density") is not None else None
+    height = float(first("height", "1.0") or "1.0")
+    tod = first("tod")
+    if tod is not None and tod not in TIME_OF_DAY:
+        tod = None
+    az = float(first("azimuth")) if first("azimuth") is not None else None
+    el = float(first("elevation")) if first("elevation") is not None else None
+
+    return (
+        CityParams(
+            preset=preset,
+            seed=seed,
+            grid_size=grid,
+            density=density,
+            height_scale=height,
+            time_of_day=tod,
+        ),
+        az,
+        el,
+    )
+
+
+class _StudioHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    def _send(
+        self,
+        body: bytes,
+        content_type: str,
+        *,
+        status: int = HTTPStatus.OK,
+        filename: str | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        qs = parse_qs(parsed.query)
+
+        if parsed.path in ("/", "/index.html"):
+            self._send(STUDIO_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            return
+
+        if parsed.path == "/api/presets":
+            payload = [
+                {
+                    "id": p.id,
+                    "title": p.title,
+                    "subtitle": p.subtitle,
+                    "default_seed": p.default_seed,
+                    "default_grid": p.default_grid,
+                    "density": p.density,
+                    "default_time": p.default_time,
+                    "camera_azimuth": p.camera_azimuth,
+                    "camera_elevation": p.camera_elevation,
+                }
+                for p in list_presets()
+            ]
+            self._send(json.dumps(payload).encode("utf-8"), "application/json")
+            return
+
+        try:
+            params, az, el = _parse_params(qs)
+            city = generate_city(params)
+        except Exception as exc:
+            self._send(json.dumps({"error": str(exc)}).encode("utf-8"), "application/json", status=400)
+            return
+
+        if parsed.path == "/api/stats":
+            s = city.stats
+            payload = {
+                "preset": s.preset,
+                "seed": s.seed,
+                "grid_size": s.grid_size,
+                "vertex_count": s.vertex_count,
+                "triangle_count": s.triangle_count,
+                "building_count": s.building_count,
+                "tree_count": s.tree_count,
+                "lamp_count": s.lamp_count,
+                "block_count": s.block_count,
+            }
+            self._send(json.dumps(payload).encode("utf-8"), "application/json")
+            return
+
+        if parsed.path == "/api/render":
+            img = render_city(city, width=960, height=600, azimuth=az, elevation=el, hud=True, supersample=1)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            fname = f"{city.preset.id}_s{city.stats.seed}.png" if "download" in qs else None
+            self._send(buf.getvalue(), "image/png", filename=fname)
+            return
+
+        if parsed.path == "/api/export.glb":
+            data = build_glb_bytes(city)
+            self._send(data, "model/gltf-binary", filename=f"{city.preset.id}_s{city.stats.seed}.glb")
+            return
+
+        if parsed.path == "/api/export.obj":
+            mtl_name = f"{city.preset.id}_s{city.stats.seed}.mtl"
+            obj_text, _ = build_obj_mtl_strings(city, mtl_name)
+            self._send(obj_text.encode("utf-8"), "text/plain; charset=utf-8", filename=f"{city.preset.id}_s{city.stats.seed}.obj")
+            return
+
+        if parsed.path == "/api/export.mtl":
+            mtl_name = f"{city.preset.id}_s{city.stats.seed}.mtl"
+            _, mtl_text = build_obj_mtl_strings(city, mtl_name)
+            self._send(mtl_text.encode("utf-8"), "text/plain; charset=utf-8", filename=mtl_name)
+            return
+
+        self._send(b"Not Found", "text/plain; charset=utf-8", status=HTTPStatus.NOT_FOUND)
+
+
+def create_studio_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    """Create the local citymesh studio HTTP server."""
+    return ThreadingHTTPServer((host, port), _StudioHandler)
+
+
+def run_studio(host: str = "127.0.0.1", port: int = 8765) -> None:
+    """Launch the interactive citymesh studio web server."""
+    server = create_studio_server(host, port)
+    print(f"citymesh studio running at http://{host}:{server.server_address[1]}/")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
