@@ -82,6 +82,18 @@ export_obj_mtl(city, "oldtown.obj")
 render_city(city, width=960, height=600).save("oldtown.png")
 ```
 
+The existing CPU preview also has a bounded **structure-only** depth option:
+```python
+render_city(city, width=960, height=600, structure_pixel_depth=True).save("oldtown-depth.png")
+```
+This opts into pixel-center perspective depth for buildings and other
+3D structure surfaces, eliminating mean-depth painter notches in window
+bands. It preserves the old ground/shadow/sky painter, material shades,
+geometry, GLB output and default preview. It is a limited, slower Python
+preview mode (not global scene depth, production animation or a
+photorealism claim). See the
+[actual comparisons, resource limits and tests](docs/structure-pixel-depth-20261225.md).
+
 ---
 
 ## Development & Verification

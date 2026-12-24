@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .generator import DECAL_MATERIALS, GROUND_MATERIALS, CityMesh, CityParams, generate_city
 from .presets import get_lighting, list_presets
+from .raster import _MAX_SCREEN_COORD, rasterize_pixel_depth, validate_structure_depth_request
 
 
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -50,8 +51,14 @@ def render_city(
     elevation: float | None = None,
     hud: bool = True,
     supersample: int = 2,
+    structure_pixel_depth: bool = False,
 ) -> Image.Image:
-    """Render a crisp 3D perspective preview of a CityMesh on CPU."""
+    """Render a CPU preview; optionally depth-test only the 3D structure layer."""
+    if type(structure_pixel_depth) is not bool:
+        raise ValueError("structure_pixel_depth must be a bool")
+    if structure_pixel_depth:
+        validate_structure_depth_request(city, width, height, supersample, azimuth, elevation)
+        width, height = int(width), int(height)
     ss = max(1, min(2, int(supersample)))
     rw, rh = width * ss, height * ss
     lighting = get_lighting(city.time_of_day)
@@ -78,10 +85,16 @@ def render_city(
     )
 
     fwd = center - cam_pos
-    fwd /= np.linalg.norm(fwd)
+    fwd_len = np.linalg.norm(fwd)
+    if structure_pixel_depth and (not np.isfinite(fwd_len) or fwd_len <= 1e-6):
+        raise ValueError("structure_pixel_depth camera direction is degenerate")
+    fwd /= fwd_len
     world_up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
     right = np.cross(fwd, world_up)
-    right /= np.linalg.norm(right)
+    right_len = np.linalg.norm(right)
+    if structure_pixel_depth and (not np.isfinite(right_len) or right_len <= 1e-6):
+        raise ValueError("structure_pixel_depth camera right axis is degenerate")
+    right /= right_len
     up = np.cross(right, fwd)
 
     focal = rw * 0.92
@@ -108,9 +121,12 @@ def render_city(
         return sx, sy, vz
 
     def render_layer(mat_names: list[str], apply_decal_bias: bool) -> None:
+        nonlocal img
         all_tri_xy: list[np.ndarray] = []
         all_tri_z: list[np.ndarray] = []
         all_tri_rgb: list[np.ndarray] = []
+        all_vertex_z: list[np.ndarray] = []
+        depth_structures = structure_pixel_depth and apply_decal_bias
 
         max_y = max(1.0, float(bmax[1]))
 
@@ -173,9 +189,16 @@ def render_city(
             rgb = np.clip(shaded * 255.0, 0, 255).astype(np.uint8)
 
             xy = np.stack([sx0, sy0, sx1, sy1, sx2, sy2], axis=1)
+            if structure_pixel_depth and (not np.isfinite(xy).all()
+                                          or np.any(np.abs(xy) > _MAX_SCREEN_COORD)):
+                raise ValueError("structure_pixel_depth projected coordinates exceed the bounded preview")
             all_tri_xy.append(xy)
             all_tri_z.append(depth)
             all_tri_rgb.append(rgb)
+            if depth_structures:
+                # True physical camera Z. Keep the legacy biased mean depth
+                # above for unchanged fog/color and exact-tie draw ordering.
+                all_vertex_z.append(np.stack([z0, z1, z2], axis=1))
 
         if not all_tri_xy:
             return
@@ -183,6 +206,11 @@ def render_city(
         xy_cat = np.concatenate(all_tri_xy, axis=0)
         z_cat = np.concatenate(all_tri_z, axis=0)
         rgb_cat = np.concatenate(all_tri_rgb, axis=0)
+
+        if depth_structures:
+            img = rasterize_pixel_depth(img, xy_cat.reshape(-1, 3, 2),
+                                        np.concatenate(all_vertex_z, axis=0), z_cat, rgb_cat)
+            return
 
         order = np.argsort(-z_cat, kind="mergesort")
         xy_sorted = xy_cat[order].tolist()
@@ -207,10 +235,14 @@ def render_city(
         alpha = int(lighting.shadow_alpha * 255)
         sh_col = (10, 12, 22, alpha)
         for sf in city.shadows:
-            sh_dx = max(-22.0, min(22.0, sx_step * sf.h * 0.72))
-            sh_dz = max(-22.0, min(22.0, sz_step * sf.h * 0.72))
-            x0, x1 = sf.cx - sf.w * 0.5, sf.cx + sf.w * 0.5
-            z0, z1 = sf.cz - sf.d * 0.5, sf.cz + sf.d * 0.5
+            if structure_pixel_depth:
+                cx, cz, w, d, h = map(float, (sf.cx, sf.cz, sf.w, sf.d, sf.h))
+            else:
+                cx, cz, w, d, h = sf.cx, sf.cz, sf.w, sf.d, sf.h
+            sh_dx = max(-22.0, min(22.0, sx_step * h * 0.72))
+            sh_dz = max(-22.0, min(22.0, sz_step * h * 0.72))
+            x0, x1 = cx - w * 0.5, cx + w * 0.5
+            z0, z1 = cz - d * 0.5, cz + d * 0.5
             # Projected shadow quad along sun direction
             pts = np.array(
                 [
@@ -227,6 +259,10 @@ def render_city(
             )
             px, py, pz = project_points(pts)
             if np.all(pz > 0.5):
+                if structure_pixel_depth and (not np.isfinite(px).all() or not np.isfinite(py).all()
+                                             or np.any(np.abs(px) > _MAX_SCREEN_COORD)
+                                             or np.any(np.abs(py) > _MAX_SCREEN_COORD)):
+                    raise ValueError("structure_pixel_depth shadow coordinates exceed the bounded preview")
                 # Draw convex shadow hull using shifted footprint + connecting quads
                 draw.polygon([(px[4], py[4]), (px[5], py[5]), (px[6], py[6]), (px[7], py[7])], fill=sh_col)
                 draw.polygon([(px[0], py[0]), (px[1], py[1]), (px[5], py[5]), (px[4], py[4])], fill=sh_col)

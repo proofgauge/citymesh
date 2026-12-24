@@ -1,0 +1,120 @@
+{
+  "parent": "9531b796aac9ea4364c532b31a7cbceb1e393bd1",
+  "source_renderer": "1d5897c00d63c7b0bc1758bfe87200e965bd2b7e",
+  "adapted_raster_source": {
+    "repo": "proofgauge/floramesh",
+    "commit": "181cdb3ce675c8cc034ad5810ffa49f1147edfcd",
+    "blob": "ab16dbecce13501b7b7e36c5828e2bddd8c9d541",
+    "license": "MIT 2026 proofgauge"
+  },
+  "comparison_png_sha256": "538fff03aaa3a71439aaa91fb57d63b4a9ac361eba222659706d9d03cb2417c0",
+  "scenes": [
+    {
+      "scene": "simple box",
+      "actual_size": [
+        480,
+        360,
+        2
+      ],
+      "visible_triangles": 20,
+      "window_triangles": 12,
+      "legacy_backdrop_exact": true,
+      "glb_sha256": "d564319762e15c51583eaca534dba952526b5c3feed825c422c9cd25d18bdd72",
+      "old_rgb_sha256": "95611d44707e10d1db44da911682d1b86a8464242c2f11185259c8cc5415dcd1",
+      "new_rgb_sha256": "aef9f91a5a2f06babffe206fba5c943cdc2af1ea3a5328d7fc2f56bb1c43f819",
+      "window_union": 16828,
+      "visible": 16828,
+      "struct_occlusion": 0,
+      "old_missed": 3488,
+      "core": 15044,
+      "old_core_missed": 2959,
+      "delta_pixels": 5798
+    },
+    {
+      "scene": "actual first block",
+      "actual_size": [
+        480,
+        360,
+        2
+      ],
+      "visible_triangles": 128,
+      "window_triangles": 48,
+      "legacy_backdrop_exact": true,
+      "glb_sha256": "e56f3a242cc627281c683a39fbbe631a9c3743320b3c148befee3fca5e0e6f6c",
+      "old_rgb_sha256": "5ec156eb2d7698b4ac9d6d635d82f99bb89138c4a92cb5fcda04cfe2d2c5dc7c",
+      "new_rgb_sha256": "a5a80895942557db5422d3067d7a3995cdaf794dfc1e55add2e0cf86ded99fcc",
+      "window_union": 27346,
+      "visible": 17567,
+      "struct_occlusion": 9779,
+      "old_missed": 5748,
+      "core": 14829,
+      "old_core_missed": 4701,
+      "delta_pixels": 10912
+    },
+    {
+      "scene": "actual full 2x2",
+      "actual_size": [
+        480,
+        360,
+        1
+      ],
+      "visible_triangles": 646,
+      "window_triangles": 216,
+      "legacy_backdrop_exact": true,
+      "glb_sha256": "089642144dca8279fb327ec956b028732e1902724ecb479f06f28b5d281923c3",
+      "old_rgb_sha256": "965f3350128d985110a96a83f15a75ed800ad397271f47d6d6084bc672e15176",
+      "new_rgb_sha256": "065c568c28935e0f2c2abbbc3b4845c785ac3ad80b015880a5df744e18c2842e",
+      "window_union": 6897,
+      "visible": 4067,
+      "struct_occlusion": 2830,
+      "old_missed": 1520,
+      "core": 961,
+      "old_core_missed": 318,
+      "delta_pixels": 4632
+    }
+  ],
+  "default_rgb_exact_actual_cases": 10,
+  "actual_direct_tests": 9,
+  "default_tokyo": {
+    "vertices": 30732,
+    "triangles": 10244,
+    "shadow_footprints": 91,
+    "visible_struct_triangles": 5206,
+    "benchmark": [
+      {
+        "size": [
+          480,
+          300,
+          1
+        ],
+        "cpu_old": [
+          0.051736247,
+          0.039317673
+        ],
+        "cpu_new": [
+          0.100684636,
+          0.086658207
+        ],
+        "bbox_samples": 334504
+      },
+      {
+        "size": [
+          960,
+          600,
+          2
+        ],
+        "cpu_old": [
+          0.167446387,
+          0.194715255
+        ],
+        "cpu_new": [
+          1.558454122,
+          1.52046514
+        ],
+        "bbox_samples": 5351201
+      }
+    ]
+  },
+  "artistic_pass": false,
+  "whole_scene_physical_depth": false
+}
