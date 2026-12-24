@@ -1,0 +1,142 @@
+{
+  "base": "4372ee3f2aabdeac9fa1e0897c99b9b7eea62330",
+  "baseline_generator_blob": "b5e90fc33acc6f826e7dbfc359126f7ad9d12015",
+  "candidate_generator_blob": "605dffee194c624696e16bdbfd15f1cbfe12c9e7",
+  "test_blob": "ac0e98893a307266730e8415d183cc6ba95acd2a",
+  "cases": [
+    {
+      "seed": 101,
+      "scale": 0.35,
+      "grid": 2,
+      "buildings": 16,
+      "old_floating": 14,
+      "new_floating": 0,
+      "old_min_gap": 1.062138319015503,
+      "old_max_gap": 2.7279410362243652,
+      "old_vertices": 2796,
+      "new_vertices": 3060,
+      "old_tri": 932,
+      "new_tri": 1020,
+      "old_glb_bytes": 92524,
+      "new_glb_bytes": 99924
+    },
+    {
+      "seed": 101,
+      "scale": 1,
+      "grid": 2,
+      "buildings": 16,
+      "old_floating": 1,
+      "new_floating": 0,
+      "old_min_gap": 1.9193778038024902,
+      "old_max_gap": 1.9193778038024902,
+      "old_vertices": 5436,
+      "new_vertices": 5484,
+      "old_tri": 1812,
+      "new_tri": 1828,
+      "old_glb_bytes": 164852,
+      "new_glb_bytes": 166196
+    },
+    {
+      "seed": 17,
+      "scale": 0.35,
+      "grid": 2,
+      "buildings": 16,
+      "old_floating": 14,
+      "new_floating": 0,
+      "old_min_gap": 1.1814969778060913,
+      "old_max_gap": 2.859220504760742,
+      "old_vertices": 2850,
+      "new_vertices": 3210,
+      "old_tri": 950,
+      "new_tri": 1070,
+      "old_glb_bytes": 94040,
+      "new_glb_bytes": 104124
+    },
+    {
+      "seed": 101,
+      "scale": 0.7,
+      "grid": 3,
+      "buildings": 36,
+      "old_floating": 11,
+      "new_floating": 0,
+      "old_min_gap": 1.5223073959350586,
+      "old_max_gap": 2.9389090538024902,
+      "old_vertices": 8472,
+      "new_vertices": 8832,
+      "old_tri": 2824,
+      "new_tri": 2944,
+      "old_glb_bytes": 251580,
+      "new_glb_bytes": 261656
+    }
+  ],
+  "other_safe_legacy_hash": {
+    "kyoto-machiya:None": "c197b42c73d229aa724ee1dcec90b927ccc508d7ed3b4556ccce9ffd4dfc12f6",
+    "kyoto-machiya:17": "da894a43662d60585391257685da8f3e4c9f24da14447390365c386789adc3c9",
+    "manhattan-midtown:None": "debde1fa3704d57116f944e03cea4fa8c524021f81f183930d9556d5fe2aed0c",
+    "manhattan-midtown:17": "55dcba060e6a540b2ce2be750ce4ab809b31f6128f40f61f7eef74d306608c6e",
+    "cyberpunk-neon:None": "acee2d17c394442be212221634538fc0c28fe3690b930d7b28fdd90b1b1ff80b",
+    "cyberpunk-neon:17": "e4ea0a7bf7d0f0bde1536c29c2d7b12e38692b4c9f0a1ccc82f090215e8d429f",
+    "european-oldtown:None": "63eb81bfb1549e62a2f022ae97ea0346e94ba1b5070143bf7d60964448044be8",
+    "european-oldtown:17": "d3949e6d74e276d75cd693a9608a6aaa77d561ebd1a0bde291fb3b5acf0b2033"
+  },
+  "before_after": {
+    "source": "actual GLB POSITION/NORMAL/indices decoded first affected building subset; same original metadata, symmetric X/Z camera framing pad 3.8m",
+    "gap_before": 1.4694545269012451,
+    "gap_after": 0,
+    "rgb_mae": 1.664039351851852,
+    "pixels_changed": 18929,
+    "png_sha256": "66fc00fec9a937f1a52e772eb650faa60f6370ae33a9b6ec4d3d731b9a28ee05"
+  },
+  "seconds": 1.6995296820023214,
+  "box_comparison": [
+    {
+      "seed": 101,
+      "scale": 0.35,
+      "grid": 2,
+      "total_boxes": 68,
+      "changed_body_boxes": 14,
+      "duplicate_triangles_old": 0,
+      "duplicate_triangles_new": 0
+    },
+    {
+      "seed": 101,
+      "scale": 1,
+      "grid": 2,
+      "total_boxes": 80,
+      "changed_body_boxes": 1,
+      "duplicate_triangles_old": 0,
+      "duplicate_triangles_new": 0
+    },
+    {
+      "seed": 17,
+      "scale": 0.35,
+      "grid": 2,
+      "total_boxes": 72,
+      "changed_body_boxes": 14,
+      "duplicate_triangles_old": 0,
+      "duplicate_triangles_new": 0
+    },
+    {
+      "seed": 101,
+      "scale": 0.7,
+      "grid": 3,
+      "total_boxes": 165,
+      "changed_body_boxes": 11,
+      "duplicate_triangles_old": 0,
+      "duplicate_triangles_new": 0
+    }
+  ],
+  "regression": {
+    "direct_case_passes": 7,
+    "seconds": 0.7770900329996948,
+    "actual_buildings": 84,
+    "old_floating": 40,
+    "new_floating": 0,
+    "rng_after_every_building_exact": true,
+    "source_nonaffected_geometry_bytes_exact": true,
+    "scene_bounds_nominal_heights_and_shadows_exact": true,
+    "zero_degenerate_and_duplicate_faces_in_four_actual_cities": true,
+    "preserved_4_other_civilian_styles_8_glbs": true
+  },
+  "limitations": "Existing renderer with actual GLB readback subset; no imported engine, no structural or art claims, separate sixth style not rendered."
+}
