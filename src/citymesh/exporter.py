@@ -50,8 +50,10 @@ def build_glb_bytes(city: CityMesh) -> bytes:
         return bv_idx
 
     for mat_name, bucket in city.primitives.items():
-        if bucket.vertex_count == 0 or bucket.triangle_count == 0:
+        if bucket.vertex_count == 0 and bucket.triangle_count == 0:
             continue
+        if not bucket.vertex_count or not bucket.triangle_count:
+            raise ValueError(f"Incomplete triangle geometry for {mat_name}")
 
         spec = city.materials[mat_name]
         mat_idx = len(materials_gltf)
@@ -77,9 +79,17 @@ def build_glb_bytes(city: CityMesh) -> bytes:
             ]
         materials_gltf.append(mat_obj)
 
-        pos = np.ascontiguousarray(bucket.positions, dtype=np.float32)
-        nrm = np.ascontiguousarray(bucket.normals, dtype=np.float32)
-        idx = np.ascontiguousarray(bucket.indices.reshape(-1), dtype=np.uint32)
+        pos = np.ascontiguousarray(bucket.positions, dtype="<f4")
+        nrm = np.ascontiguousarray(bucket.normals, dtype="<f4")
+        if (pos.ndim != 2 or pos.shape[1] != 3 or nrm.shape != pos.shape
+                or not np.isfinite(pos).all() or not np.isfinite(nrm).all()):
+            raise ValueError(f"Invalid positions or normals for {mat_name}")
+        triangles = bucket.indices
+        if (triangles.ndim != 2 or triangles.shape[1] != 3
+                or triangles.dtype.kind not in "iu" or triangles.min() < 0
+                or triangles.max() >= len(pos)):
+            raise ValueError(f"Invalid triangle indices for {mat_name}")
+        idx = np.ascontiguousarray(triangles.reshape(-1), dtype="<u4")
 
         pos_bv = append_buffer(pos.tobytes(), target=34962)  # ARRAY_BUFFER
         nrm_bv = append_buffer(nrm.tobytes(), target=34962)  # ARRAY_BUFFER
@@ -132,6 +142,8 @@ def build_glb_bytes(city: CityMesh) -> bytes:
             }
         )
 
+    if not primitives_gltf:
+        raise ValueError("No triangle geometry to export")
     bin_blob = b"".join(bin_parts)
     gltf: dict[str, Any] = {
         "asset": {
@@ -172,8 +184,92 @@ def export_glb(city: CityMesh, path: str | Path) -> Path:
     return out
 
 
+def _uint(value: Any, label: str, *, positive: bool = False) -> int:
+    if type(value) is not int or value < int(positive):
+        raise ValueError(f"Invalid {label}")
+    return value
+
+
+def _objects(value: Any, label: str) -> list[dict]:
+    if not isinstance(value, list) or not value or any(not isinstance(v, dict) for v in value):
+        raise ValueError(f"Missing or malformed {label}")
+    return value
+
+
+def _check_geometry(gltf: dict, blob: memoryview) -> None:
+    """Check the packed triangle data layout that Citymesh emits."""
+    buffers = _objects(gltf.get("buffers"), "buffers")
+    length = _uint(buffers[0].get("byteLength"), "buffer length", positive=True)
+    if len(buffers) != 1 or "uri" in buffers[0] or not 0 <= len(blob) - length <= 3:
+        raise ValueError("Expected one embedded buffer matching the BIN chunk")
+    views = _objects(gltf.get("bufferViews"), "bufferViews")
+    for view in views:
+        start = _uint(view.get("byteOffset", 0), "view offset")
+        size = _uint(view.get("byteLength"), "view length", positive=True)
+        if _uint(view.get("buffer"), "buffer") != 0 or start + size > length:
+            raise ValueError("bufferView exceeds embedded buffer")
+
+    accessors = _objects(gltf.get("accessors"), "accessors")
+    components = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
+
+    def array(ref: Any, role: str) -> np.ndarray:
+        idx = _uint(ref, f"{role} accessor")
+        if idx >= len(accessors):
+            raise ValueError(f"Missing {role} accessor")
+        acc = accessors[idx]
+        view_id = _uint(acc.get("bufferView"), "bufferView")
+        if view_id >= len(views) or "sparse" in acc:
+            raise ValueError(f"Expected a dense {role} bufferView")
+        view = views[view_id]
+        comp = _uint(acc.get("componentType"), "componentType")
+        is_index = role == "indices"
+        if comp not in components or (comp == 5126) == is_index:
+            raise ValueError(f"Invalid {role} component type")
+        if acc.get("type") != ("SCALAR" if is_index else "VEC3"):
+            raise ValueError(f"Invalid {role} shape")
+        dtype = np.dtype(components[comp])
+        width = 1 if is_index else 3
+        step = width * dtype.itemsize
+        count = _uint(acc.get("count"), "accessor count", positive=True)
+        offset = _uint(acc.get("byteOffset", 0), "accessor offset")
+        stride = _uint(view.get("byteStride", step), "byteStride", positive=True)
+        absolute = view.get("byteOffset", 0) + offset
+        if stride < step or stride % dtype.itemsize or absolute % dtype.itemsize:
+            raise ValueError(f"Invalid {role} stride or alignment")
+        if offset + (count - 1) * stride + step > view["byteLength"]:
+            raise ValueError(f"{role} accessor exceeds its bufferView")
+        values = np.ndarray((count, width), dtype=dtype, buffer=blob,
+                            offset=absolute, strides=(stride, dtype.itemsize))
+        if not is_index and not np.isfinite(values).all():
+            raise ValueError(f"Non-finite {role} data")
+        if role == "POSITION":
+            for field, actual in (("min", values.min(axis=0)), ("max", values.max(axis=0))):
+                bounds = acc.get(field)
+                if (not isinstance(bounds, list) or len(bounds) != 3
+                        or any(type(v) not in (int, float) for v in bounds)
+                        or not np.array_equal(np.asarray(bounds, dtype="<f4"), actual)):
+                    raise ValueError(f"POSITION {field} does not match the vertices")
+        return values
+
+    for mesh in _objects(gltf.get("meshes"), "meshes"):
+        for prim in _objects(mesh.get("primitives"), "primitives"):
+            attrs = prim.get("attributes")
+            if not isinstance(attrs, dict) or prim.get("mode", 4) != 4:
+                raise ValueError("Expected triangle attributes")
+            pos = array(attrs.get("POSITION"), "POSITION")
+            if "NORMAL" in attrs and len(array(attrs["NORMAL"], "NORMAL")) != len(pos):
+                raise ValueError("Position and normal counts differ")
+            if "indices" in prim:
+                indices = array(prim["indices"], "indices")
+                if len(indices) % 3 or int(indices.max()) >= len(pos):
+                    raise ValueError("Invalid triangle indices")
+            elif len(pos) % 3:
+                raise ValueError("Incomplete triangle")
+
+
+
 def validate_glb(data: bytes) -> dict[str, Any]:
-    """Parse and validate a binary glTF 2.0 payload, returning its parsed JSON header."""
+    """Validate Citymesh triangle data and return the parsed glTF 2.0 header."""
     if len(data) < 20:
         raise ValueError("GLB payload too short")
     magic, version, total_len = struct.unpack_from("<4sII", data, 0)
@@ -191,7 +287,11 @@ def validate_glb(data: bytes) -> dict[str, Any]:
         raise ValueError(f"First chunk must be JSON, got {json_type:#x}")
     if json_len % 4 != 0:
         raise ValueError("JSON chunk is not 4-byte aligned")
+    if offset + json_len + 8 > total_len:
+        raise ValueError("Missing or truncated BIN header")
     gltf = json.loads(data[offset : offset + json_len].decode("utf-8"))
+    if not isinstance(gltf, dict) or not isinstance(gltf.get("asset"), dict):
+        raise ValueError("Invalid glTF asset")
     offset += json_len
 
     bin_len, bin_type = struct.unpack_from("<II", data, offset)
@@ -205,19 +305,7 @@ def validate_glb(data: bytes) -> dict[str, Any]:
 
     if gltf.get("asset", {}).get("version") != "2.0":
         raise ValueError("glTF asset.version must be '2.0'")
-    if not gltf.get("meshes") or not gltf["meshes"][0].get("primitives"):
-        raise ValueError("glTF contains no mesh primitives")
-    for bv in gltf.get("bufferViews", []):
-        if bv["byteOffset"] + bv["byteLength"] > bin_len:
-            raise ValueError("bufferView exceeds BIN chunk length")
-    for acc in gltf.get("accessors", []):
-        if (
-            acc["type"] == "VEC3"
-            and acc.get("componentType") == 5126
-            and "min" in acc
-            and (len(acc["min"]) != 3 or len(acc["max"]) != 3)
-        ):
-                raise ValueError("POSITION accessor min/max must have 3 elements")
+    _check_geometry(gltf, memoryview(data)[offset:])
     return gltf
 
 

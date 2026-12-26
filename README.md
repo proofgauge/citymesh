@@ -107,3 +107,17 @@ pytest
 ## License
 
 MIT License — free for commercial and non-commercial use, modification, and redistribution. See [LICENSE](LICENSE).
+
+## Checking an exported city
+
+`validate_glb(path.read_bytes())` returns the parsed header or raises
+`ValueError` for inconsistent Citymesh geometry. It reads the embedded binary
+data, including attribute spans, finite positions and normals, position bounds
+and triangle indices. This catches a broken index even when the JSON and file
+length still look correct. The exporter also checks each nonempty material
+mesh before writing the destination. Valid geometry uses little-endian values.
+
+The check covers the dense triangle layout emitted here. External buffers,
+sparse accessors, animation tracks and general glTF conformance are outside its
+scope. To try the corruption cases locally, run
+`python -m pytest -q tests/test_glb_integrity.py`.
