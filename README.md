@@ -154,3 +154,16 @@ step size rounded Kyoto density from 0.92 to 0.90 and camera angles from
 44°/32° to 45°/33°. Download URLs now track edits immediately.
 Run `python -m pytest -q tests/test_city_exports.py` to check both mesh
 formats, rollback, GIF timing and the local Studio downloads.
+
+### Checking Studio menus
+
+To test the native menu colors, form labels and preview at eight window widths,
+start Studio on loopback and pass its printed URL to the test. Run this from
+the repository root with Node.js, Playwright and its Chromium browser installed
+for testing.
+
+```sh
+node tests/check-studio.cjs http://127.0.0.1:8000/
+```
+
+Set `STUDIO_BROWSER` to `webkit` or `firefox` to use that Playwright browser.

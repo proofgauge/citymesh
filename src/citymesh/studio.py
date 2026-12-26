@@ -23,6 +23,7 @@ STUDIO_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>citymesh studio — Procedural 3D City Generator</title>
 <style>
+:root { color-scheme: dark; }
   :root {
     --bg: #0b0f17;
     --panel: #131926;
