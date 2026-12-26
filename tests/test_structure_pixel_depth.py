@@ -20,7 +20,7 @@ def _simple():
     mb.add_window_bands(0.0, 0.0, 0.3, 6.0, 5.0, 10.0, 'window_lit')
     buckets = mb.build_buckets(p.palette)
     pts = np.concatenate([b.positions for b in buckets.values()])
-    stats = CityStats(p.id, 101, 1, sum((b.vertex_count for b in buckets.values())), sum((b.triangle_count for b in buckets.values())), 1, 0, 0, 1, tuple(pts.min(0).tolist()), tuple(pts.max(0).tolist()))
+    stats = CityStats(p.id, 101, 1, sum(b.vertex_count for b in buckets.values()), sum(b.triangle_count for b in buckets.values()), 1, 0, 0, 1, tuple(pts.min(0).tolist()), tuple(pts.max(0).tolist()))
     return CityMesh(p, CityParams(preset=p.id, seed=101), p.default_time, dict(p.palette), buckets, [ShadowFootprint(0.0, 0.0, 6.0, 5.0, 10.0)], stats)
 
 
@@ -145,7 +145,7 @@ def test_generated_decal_window_triangles_are_not_lost_to_wall_average_depth():
     order = np.argsort(-captured['mean'], kind='mergesort')
     for (legacy_xy, legacy_rgba), i in zip(polygons[-20:], order, strict=True):
         assert legacy_xy == captured['p'][i].ravel().tolist()
-        assert legacy_rgba == tuple((int(x) for x in captured['rgb'][i])) + (255,)
+        assert legacy_rgba == tuple(int(x) for x in captured['rgb'][i]) + (255,)
     is_window = np.arange(20) >= 8
     colors = np.where(is_window[:, None], np.array([0, 255, 0], np.uint8), np.array([255, 0, 0], np.uint8))
     p, z, mean = (captured['p'], captured['z'], captured['mean'])
@@ -156,7 +156,7 @@ def test_generated_decal_window_triangles_are_not_lost_to_wall_average_depth():
     painter = bg.copy()
     draw = ImageDraw.Draw(painter, 'RGBA')
     for i in np.argsort(-mean, kind='mergesort'):
-        draw.polygon(p[i].ravel().tolist(), fill=tuple((int(x) for x in colors[i])) + (255,))
+        draw.polygon(p[i].ravel().tolist(), fill=tuple(int(x) for x in colors[i]) + (255,))
     old_visible = np.asarray(painter)[:, :, 1] > 0
     core = visible.copy()
     for dy in (-1, 0, 1):

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
+import sys
 
-from .exporter import export_glb, export_obj_mtl
+from .exporter import export_city
 from .generator import CityParams, generate_city
 from .presets import list_presets
-from .renderer import render_city, render_demo_gif, render_proof_sheet
+from .renderer import _preview_path, _save_preview, render_city, render_demo_gif, render_proof_sheet
 from .studio import run_studio
 
 
@@ -32,7 +32,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_exp = sub.add_parser("export", help="Generate and export a 3D city mesh (.glb, .obj, or both)")
     _add_city_args(p_exp)
-    p_exp.add_argument("--format", dest="fmt", choices=["glb", "obj", "both"], default="glb", help="Export format")
+    p_exp.add_argument("--format", dest="fmt", choices=["glb", "obj", "both"], help="Defaults to the extension, or GLB for a plain stem")
+    p_exp.add_argument("--force", action="store_true", help="Replace all selected mesh files")
     p_exp.add_argument("-o", "--output", required=True, help="Output file path (e.g. city.glb or city.obj)")
 
     p_ren = sub.add_parser("render", help="Render a 3D perspective PNG preview of a generated city")
@@ -53,6 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--height", type=int, default=270, help="GIF height")
     p_demo.add_argument("--fps", type=int, default=10, help="Frames per second")
 
+    for preview in (p_ren, p_sheet, p_demo):
+        preview.add_argument("--force", action="store_true", help="Replace the selected preview")
+
     p_studio = sub.add_parser("studio", help="Launch the local dark-mode web studio")
     p_studio.add_argument("--host", default="127.0.0.1", help="Bind host")
     p_studio.add_argument("--port", type=int, default=8765, help="Bind port")
@@ -64,6 +68,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    try:
+        return _run(args)
+    except (OSError, ValueError, OverflowError) as exc:
+        print(f"citymesh error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.command == "list":
         for p in list_presets():
             print(f"{p.id:<18} {p.title:<22} ({p.default_time}) — {p.subtitle}")
@@ -80,22 +92,15 @@ def main(argv: list[str] | None = None) -> int:
                 time_of_day=args.time_of_day,
             )
         )
-        out = Path(args.output)
-        if args.fmt in ("glb", "both"):
-            glb_path = out if out.suffix.lower() == ".glb" else out.with_suffix(".glb")
-            export_glb(city, glb_path)
-            print(
-                f"Exported GLB -> {glb_path} ({glb_path.stat().st_size:,} bytes, "
-                f"{city.stats.vertex_count:,} verts, {city.stats.triangle_count:,} tris, "
-                f"{city.stats.building_count} buildings)"
-            )
-        if args.fmt in ("obj", "both"):
-            obj_path = out if out.suffix.lower() == ".obj" else out.with_suffix(".obj")
-            o_path, m_path = export_obj_mtl(city, obj_path)
-            print(f"Exported OBJ -> {o_path} + {m_path}")
+        outputs = export_city(city, args.output, fmt=args.fmt, overwrite=args.force)
+        for path in outputs:
+            print(f"Exported {path.suffix[1:].upper()} -> {path} ({path.stat().st_size:,} bytes)")
+        print(f"{city.stats.vertex_count:,} verts, {city.stats.triangle_count:,} tris, "
+              f"{city.stats.building_count} buildings")
         return 0
 
     if args.command == "render":
+        out = _preview_path(args.output, ".png", args.force)
         city = generate_city(
             CityParams(
                 preset=args.preset,
@@ -114,19 +119,18 @@ def main(argv: list[str] | None = None) -> int:
             elevation=args.elevation,
             hud=not args.no_hud,
         )
-        out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        img.save(out, format="PNG")
+        _save_preview(out, img, args.force)
         print(f"Rendered preview -> {out} ({img.size[0]}x{img.size[1]})")
         return 0
 
     if args.command == "sheet":
-        out = render_proof_sheet(args.output)
+        out = render_proof_sheet(args.output, overwrite=args.force)
         print(f"Rendered proof sheet -> {out}")
         return 0
 
     if args.command == "demo":
-        out = render_demo_gif(args.output, width=args.width, height=args.height, fps=args.fps)
+        out = render_demo_gif(args.output, width=args.width, height=args.height, fps=args.fps,
+                              overwrite=args.force)
         print(f"Rendered demo GIF -> {out} ({out.stat().st_size:,} bytes)")
         return 0
 

@@ -107,3 +107,50 @@ pytest
 ## License
 
 MIT License — free for commercial and non-commercial use, modification, and redistribution. See [LICENSE](LICENSE).
+
+## Checking an exported city
+
+`validate_glb(path.read_bytes())` returns the parsed header or raises
+`ValueError` for inconsistent Citymesh geometry. It reads the embedded binary
+data, including attribute spans, finite positions and normals, position bounds
+and triangle indices. This catches a broken index even when the JSON and file
+length still look correct. The exporter also checks each nonempty material
+mesh before writing the destination. Valid geometry uses little-endian values.
+
+The check covers the dense triangle layout emitted here. External buffers,
+sparse accessors, animation tracks and general glTF conformance are outside its
+scope. To try the corruption cases locally, run
+`python -m pytest -q tests/test_glb_integrity.py`.
+
+### Reproducing an export
+
+Run this in an empty folder. Earlier versions created a GLB when the format
+was omitted on a request for `city.obj`. The same request now produces
+`city.obj` and `city.mtl` with the correct library reference.
+
+```sh
+citymesh export --preset kyoto-machiya --seed 202 --grid 2 -o city.obj
+citymesh export --preset kyoto-machiya --seed 202 --grid 2 --format both -o bundle.glb
+```
+
+A plain stem defaults to GLB. An explicit single format must match the
+extension. The CLI keeps existing destinations unless you pass `--force`.
+This also applies to render, sheet and demo. Python export functions retain
+replacement by default and accept `overwrite=False`. Use
+`export_city(city, "town.glb", fmt="both", overwrite=False)` for a single
+checked set. Citymesh stages the set in the destination directory and
+rolls back ordinary write failures. Separate files cannot be replaced as
+one atomic operation across a system crash. Creating without overwriting
+requires a filesystem that supports hard links.
+
+OBJ stores float32 positions and normals with enough significant digits
+for exact round trips. Coordinates use meters with Y up. Use a simple
+filename without spaces or `#` and keep the MTL beside its OBJ. Studio
+also offers a ZIP containing both. The GLB asset extras include preset,
+seed, grid size, density, height scale and time of day for replay.
+
+Studio's controls now reproduce the preset values. For example, a previous
+step size rounded Kyoto density from 0.92 to 0.90 and camera angles from
+44°/32° to 45°/33°. Download URLs now track edits immediately.
+Run `python -m pytest -q tests/test_city_exports.py` to check both mesh
+formats, rollback, GIF timing and the local Studio downloads.

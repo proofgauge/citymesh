@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .presets import DistrictPreset, MaterialSpec, get_preset
+from .presets import TIME_OF_DAY, DistrictPreset, MaterialSpec, get_preset
 
 GROUND_MATERIALS = frozenset(
     {"ground", "road", "road_marking", "sidewalk", "plaza", "water", "grass"}
@@ -591,12 +591,19 @@ def generate_city(params: CityParams | None = None) -> CityMesh:
     """Generate a deterministic procedural 3D city mesh from a preset and seed."""
     p = params or CityParams()
     preset = get_preset(p.preset)
+    for value in (p.seed, p.grid_size):
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, np.integer))):
+            raise ValueError("Seed and grid size must be integers")
+    if (p.density is not None and not math.isfinite(p.density)) or not math.isfinite(p.height_scale):
+        raise ValueError("Density and height scale must be finite")
     seed = preset.default_seed if p.seed is None else int(p.seed)
     grid_size = preset.default_grid if p.grid_size is None else max(2, min(10, int(p.grid_size)))
     density = preset.density if p.density is None else max(0.2, min(1.0, float(p.density)))
     height_scale = max(0.35, min(2.5, float(p.height_scale)))
     time_of_day = preset.default_time if p.time_of_day is None else p.time_of_day.strip().lower()
 
+    if time_of_day not in TIME_OF_DAY:
+        raise ValueError("Unknown time of day")
     rng = np.random.default_rng(seed)
     mb = _MeshBuilder()
 
