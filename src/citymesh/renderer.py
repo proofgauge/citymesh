@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import math
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .exporter import _commit
 from .generator import DECAL_MATERIALS, GROUND_MATERIALS, CityMesh, CityParams, generate_city
 from .presets import get_lighting, list_presets
 from .raster import _MAX_SCREEN_COORD, rasterize_pixel_depth, validate_structure_depth_request
@@ -59,12 +61,17 @@ def render_city(
     if structure_pixel_depth:
         validate_structure_depth_request(city, width, height, supersample, azimuth, elevation)
         width, height = int(width), int(height)
+    if (type(width) is not int or type(height) is not int or min(width, height) < 1
+            or width * height > 7680 * 4320):
+        raise ValueError("Choose positive integer dimensions up to 8K total pixels")
     ss = max(1, min(2, int(supersample)))
     rw, rh = width * ss, height * ss
     lighting = get_lighting(city.time_of_day)
 
     az_deg = city.preset.camera_azimuth if azimuth is None else float(azimuth)
     el_deg = city.preset.camera_elevation if elevation is None else float(elevation)
+    if not math.isfinite(az_deg) or not math.isfinite(el_deg):
+        raise ValueError("Camera angles must be finite")
     az = math.radians(az_deg)
     el = math.radians(max(12.0, min(75.0, el_deg)))
 
@@ -315,13 +322,34 @@ def _draw_hud(img: Image.Image, city: CityMesh) -> None:
     img.paste(Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB"))
 
 
+def _preview_path(path: str | Path, ext: str, overwrite: bool) -> Path:
+    out = Path(path)
+    if out.suffix.lower() != ext or out.is_symlink() or (out.exists() and not out.is_file()):
+        raise ValueError(f"Expected a regular {ext} file")
+    if not overwrite and out.exists():
+        raise FileExistsError(f"{out} already exists. Use --force to replace it.")
+    return out
+
+
+def _save_preview(out: Path, img: Image.Image, overwrite: bool, **options) -> Path:
+    encoded = io.BytesIO()
+    img.save(encoded, format=out.suffix[1:].upper(), **options)
+    _commit({out: encoded.getvalue()}, overwrite)
+    return out
+
+
 def render_proof_sheet(
     output_path: str | Path,
     *,
     tile_width: int = 620,
     tile_height: int = 410,
+    overwrite: bool = True,
 ) -> Path:
     """Render a 3x2 comparison proof sheet covering all 6 architectural district presets."""
+    out = _preview_path(output_path, ".png", overwrite)
+    if (type(tile_width) is not int or type(tile_height) is not int or min(tile_width, tile_height) < 1
+            or tile_width * tile_height > 7680 * 4320):
+        raise ValueError("Choose positive integer tile dimensions up to 8K total pixels")
     presets = list_presets()
     cols, rows = 3, 2
     gap = 18
@@ -351,10 +379,7 @@ def render_proof_sheet(
         canvas.paste(tile, (x, y))
         draw.rectangle([(x, y), (x + tile_width - 1, y + tile_height - 1)], outline=(52, 66, 90), width=1)
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out, format="PNG", optimize=True)
-    return out
+    return _save_preview(out, canvas, overwrite, optimize=True)
 
 
 def render_demo_gif(
@@ -364,6 +389,7 @@ def render_demo_gif(
     height: int = 270,
     fps: int = 10,
     frames_per_preset: int = 12,
+    overwrite: bool = True,
     preset_ids: tuple[str, ...] = (
         "tokyo-shinjuku",
         "kyoto-machiya",
@@ -372,6 +398,11 @@ def render_demo_gif(
     ),
 ) -> Path:
     """Render a smooth 3D turntable GIF cycling across featured districts."""
+    out = _preview_path(output_path, ".gif", overwrite)
+    if not preset_ids or type(frames_per_preset) is not int or frames_per_preset < 1:
+        raise ValueError("The demo requires a preset and at least one frame")
+    if type(fps) is not int or not 1 <= fps <= 100:
+        raise ValueError("Choose an integer frame rate from 1 to 100")
     frames: list[Image.Image] = []
     for pid in preset_ids:
         city = generate_city(CityParams(preset=pid))
@@ -389,14 +420,7 @@ def render_demo_gif(
             )
             frames.append(frame.convert("P", palette=Image.Palette.ADAPTIVE, colors=192))
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    frames[0].save(
-        out,
-        save_all=True,
-        append_images=frames[1:],
-        duration=int(1000 / max(1, fps)),
-        loop=0,
-        optimize=True,
-    )
-    return out
+    ticks = [(100 * i + fps // 2) // fps for i in range(len(frames) + 1)]
+    delays = [10 * (b - a) for a, b in zip(ticks[:-1], ticks[1:], strict=True)]
+    return _save_preview(out, frames[0], overwrite, save_all=True, append_images=frames[1:],
+                         duration=delays, loop=0, optimize=True)

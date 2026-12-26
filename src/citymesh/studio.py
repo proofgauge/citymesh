@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import io
 import json
+import math
+from contextlib import suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .exporter import build_glb_bytes, build_obj_mtl_strings
+from .exporter import build_glb_bytes, build_obj_mtl_strings, build_obj_zip
 from .generator import CityParams, generate_city
 from .presets import TIME_OF_DAY, list_presets
 from .renderer import render_city
@@ -73,6 +75,16 @@ STUDIO_HTML = """<!doctype html>
     padding: 10px 16px; border-radius: 8px;
   }
   .stats span b { color: var(--accent); }
+  a.btn:not([href]) {opacity:.5; cursor:default}
+  #dlPng {grid-column:1 / -1}
+  main, aside, .row input {min-width:0}
+  @media(max-width:740px) {
+    body {display:flex; flex-direction:column}
+    main {order:-1; padding:10px}
+    aside {padding:14px}
+    #preview {max-height:34vh}
+    .stats {gap:8px}
+  }
 </style>
 </head>
 <body>
@@ -83,35 +95,35 @@ STUDIO_HTML = """<!doctype html>
   </div>
 
   <div>
-    <label><span>Architectural Preset</span></label>
+    <label for="preset"><span>Architectural Preset</span></label>
     <select id="preset"></select>
   </div>
 
   <div>
-    <label><span>Seed</span></label>
+    <label for="seed"><span>Seed</span></label>
     <div class="row">
-      <input id="seed" type="number" value="101" min="0" max="999999" />
+      <input id="seed" type="number" required value="101" min="0" max="999999" />
       <button class="btn" id="randBtn" type="button">Random</button>
     </div>
   </div>
 
   <div>
-    <label><span>Grid Size</span><strong id="gridVal">5x5</strong></label>
-    <input id="grid" type="range" min="3" max="8" step="1" value="5" />
+    <label for="grid"><span>Grid Size</span><strong id="gridVal">5x5</strong></label>
+    <input id="grid" type="range" min="2" max="10" step="1" value="5" />
   </div>
 
   <div>
-    <label><span>Building Density</span><strong id="densVal">0.90</strong></label>
-    <input id="density" type="range" min="0.30" max="1.00" step="0.05" value="0.90" />
+    <label for="density"><span>Building Density</span><strong id="densVal">0.90</strong></label>
+    <input id="density" type="range" min="0.20" max="1.00" step="0.01" value="0.90" />
   </div>
 
   <div>
-    <label><span>Max Height Scale</span><strong id="heightVal">1.00x</strong></label>
-    <input id="height" type="range" min="0.50" max="2.00" step="0.10" value="1.00" />
+    <label for="height"><span>Max Height Scale</span><strong id="heightVal">1.00x</strong></label>
+    <input id="height" type="range" min="0.35" max="2.50" step="0.05" value="1.00" />
   </div>
 
   <div>
-    <label><span>Time of Day</span></label>
+    <label for="tod"><span>Time of Day</span></label>
     <select id="tod">
       <option value="day">Day</option>
       <option value="golden">Golden Hour</option>
@@ -121,26 +133,27 @@ STUDIO_HTML = """<!doctype html>
   </div>
 
   <div>
-    <label><span>Camera Azimuth</span><strong id="azVal">38°</strong></label>
-    <input id="azimuth" type="range" min="0" max="355" step="5" value="38" />
+    <label for="azimuth"><span>Camera Azimuth</span><strong id="azVal">38°</strong></label>
+    <input id="azimuth" type="range" min="0" max="359" step="1" value="38" />
   </div>
 
   <div>
-    <label><span>Camera Elevation</span><strong id="elVal">31°</strong></label>
-    <input id="elevation" type="range" min="15" max="65" step="2" value="31" />
+    <label for="elevation"><span>Camera Elevation</span><strong id="elVal">31°</strong></label>
+    <input id="elevation" type="range" min="15" max="65" step="1" value="31" />
   </div>
 
   <div class="downloads">
-    <a class="btn btn-primary" id="dlGlb" href="#">Download .GLB</a>
-    <a class="btn" id="dlObj" href="#">Download .OBJ</a>
-    <a class="btn" id="dlMtl" href="#">Download .MTL</a>
-    <a class="btn" id="dlPng" href="#">Download .PNG</a>
+    <a class="btn btn-primary" id="dlGlb">Download .GLB</a>
+    <a class="btn btn-primary" id="dlPair">OBJ + MTL (.zip)</a>
+    <a class="btn" id="dlObj">Download .OBJ</a>
+    <a class="btn" id="dlMtl">Download .MTL</a>
+    <a class="btn" id="dlPng">Download .PNG</a>
   </div>
 </aside>
 
 <main>
   <img id="preview" alt="3D City Preview" />
-  <div class="stats" id="stats">Loading city mesh…</div>
+  <div class="stats" id="stats" role="status">Loading city mesh…</div>
 </main>
 
 <script>
@@ -162,6 +175,8 @@ function queryStr() {
 }
 
 let timer = null;
+let statsKey = "";
+const downloads = {dlGlb:"export.glb", dlPair:"export.zip", dlObj:"export.obj", dlMtl:"export.mtl", dlPng:"render"};
 function scheduleRefresh() {
   el("gridVal").textContent = el("grid").value + "x" + el("grid").value;
   el("densVal").textContent = Number(el("density").value).toFixed(2);
@@ -169,18 +184,44 @@ function scheduleRefresh() {
   el("azVal").textContent = el("azimuth").value + "°";
   el("elVal").textContent = el("elevation").value + "°";
   clearTimeout(timer);
+  // Update all destinations immediately, before the preview debounce.
+  const valid = el("seed").validity.valid;
+  for (const [id, route] of Object.entries(downloads)) {
+    if (!valid) el(id).removeAttribute("href");
+    else el(id).href = "/api/" + route + "?" + queryStr() + (id === "dlPng" ? "&download=1" : "");
+  }
+  if (!valid) {
+    statsKey = "";
+    el("stats").textContent = "Enter an integer seed from 0 to 999999.";
+    el("preview").removeAttribute("src");
+    return;
+  }
   timer = setTimeout(refresh, 140);
 }
 
 async function refresh() {
   const qs = queryStr();
-  el("preview").src = "/api/render?" + qs + "&t=" + Date.now();
-  el("dlGlb").href = "/api/export.glb?" + qs;
-  el("dlObj").href = "/api/export.obj?" + qs;
-  el("dlMtl").href = "/api/export.mtl?" + qs;
-  el("dlPng").href = "/api/render?" + qs + "&download=1";
-  const res = await fetch("/api/stats?" + qs);
-  const st = await res.json();
+  el("preview").src = "/api/render?" + qs;
+  const params = new URLSearchParams(qs);
+  params.delete("azimuth");
+  params.delete("elevation");
+  const key = params.toString();
+  if (key === statsKey) return;
+  statsKey = key;
+  el("stats").textContent = "Updating city…";
+  let st;
+  try {
+    const res = await fetch("/api/stats?" + key);
+    st = await res.json();
+    if (!res.ok) throw new Error(st.error);
+    if (key !== statsKey) return;
+  } catch (error) {
+    if (key === statsKey) {
+      el("stats").textContent = "Could not load city. " + error.message;
+      statsKey = "";
+    }
+    return;
+  }
   el("stats").innerHTML =
     "<span>Vertices <b>" + st.vertex_count.toLocaleString() + "</b></span>" +
     "<span>Triangles <b>" + st.triangle_count.toLocaleString() + "</b></span>" +
@@ -202,6 +243,7 @@ async function init() {
   sel.addEventListener("change", () => {
     const p = presets.find(x => x.id === sel.value);
     if (p) {
+      el("height").value = "1";
       el("seed").value = p.default_seed;
       el("grid").value = p.default_grid;
       el("density").value = p.density;
@@ -218,9 +260,9 @@ async function init() {
   for (const id of ["seed", "grid", "density", "height", "tod", "azimuth", "elevation"]) {
     el(id).addEventListener("input", scheduleRefresh);
   }
-  scheduleRefresh();
+  sel.dispatchEvent(new Event("change"));
 }
-init();
+init().catch(() => { el("stats").textContent = "Could not load city presets."; });
 </script>
 </body>
 </html>
@@ -239,10 +281,12 @@ def _parse_params(qs: dict[str, list[str]]) -> tuple[CityParams, float | None, f
     height = float(first("height", "1.0") or "1.0")
     tod = first("tod")
     if tod is not None and tod not in TIME_OF_DAY:
-        tod = None
+        raise ValueError("Unknown time of day")
     az = float(first("azimuth")) if first("azimuth") is not None else None
     el = float(first("elevation")) if first("elevation") is not None else None
 
+    if any(x is not None and not math.isfinite(x) for x in (az, el)):
+        raise ValueError("Camera angles must be finite")
     return (
         CityParams(
             preset=preset,
@@ -269,13 +313,14 @@ class _StudioHandler(BaseHTTPRequestHandler):
         status: int = HTTPStatus.OK,
         filename: str | None = None,
     ) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        if filename:
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.end_headers()
-        self.wfile.write(body)
+        with suppress(BrokenPipeError, ConnectionResetError):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            if filename:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.end_headers()
+            self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -303,6 +348,10 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self._send(json.dumps(payload).encode("utf-8"), "application/json")
             return
 
+        if parsed.path not in ("/api/stats", "/api/render", "/api/export.glb", "/api/export.obj",
+                               "/api/export.mtl", "/api/export.zip"):
+            self._send(b"Not Found", "text/plain; charset=utf-8", status=HTTPStatus.NOT_FOUND)
+            return
         try:
             params, az, el = _parse_params(qs)
             city = generate_city(params)
@@ -339,6 +388,11 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self._send(data, "model/gltf-binary", filename=f"{city.preset.id}_s{city.stats.seed}.glb")
             return
 
+        if parsed.path == "/api/export.zip":
+            self._send(build_obj_zip(city), "application/zip",
+                       filename=f"{city.preset.id}_s{city.stats.seed}.zip")
+            return
+
         if parsed.path == "/api/export.obj":
             mtl_name = f"{city.preset.id}_s{city.stats.seed}.mtl"
             obj_text, _ = build_obj_mtl_strings(city, mtl_name)
@@ -350,8 +404,6 @@ class _StudioHandler(BaseHTTPRequestHandler):
             _, mtl_text = build_obj_mtl_strings(city, mtl_name)
             self._send(mtl_text.encode("utf-8"), "text/plain; charset=utf-8", filename=mtl_name)
             return
-
-        self._send(b"Not Found", "text/plain; charset=utf-8", status=HTTPStatus.NOT_FOUND)
 
 
 def create_studio_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
