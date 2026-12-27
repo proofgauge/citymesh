@@ -42,6 +42,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--height", type=int, default=600, help="Output height in pixels")
     p_ren.add_argument("--azimuth", type=float, default=None, help="Camera azimuth angle in degrees")
     p_ren.add_argument("--elevation", type=float, default=None, help="Camera elevation angle in degrees")
+    p_ren.add_argument("--supersample", type=int, choices=(1, 2), default=2,
+                       help="Raster scale (default 2, use 1 to match Studio)")
     p_ren.add_argument("--no-hud", action="store_true", help="Disable bottom HUD bar")
     p_ren.add_argument("-o", "--output", required=True, help="Output PNG path")
 
@@ -53,8 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--width", type=int, default=480, help="GIF width")
     p_demo.add_argument("--height", type=int, default=270, help="GIF height")
     p_demo.add_argument("--fps", type=int, default=10, help="Frames per second")
+    p_demo.add_argument("--no-hud", action="store_true", help="Disable bottom HUD bar")
 
     for preview in (p_ren, p_sheet, p_demo):
+        preview.add_argument("--fit", action="store_true", help="Keep the complete mesh in view at all azimuths")
         preview.add_argument("--force", action="store_true", help="Replace the selected preview")
 
     p_studio = sub.add_parser("studio", help="Launch the local dark-mode web studio")
@@ -118,19 +122,21 @@ def _run(args: argparse.Namespace) -> int:
             azimuth=args.azimuth,
             elevation=args.elevation,
             hud=not args.no_hud,
+            supersample=args.supersample,
+            fit=args.fit,
         )
         _save_preview(out, img, args.force)
         print(f"Rendered preview -> {out} ({img.size[0]}x{img.size[1]})")
         return 0
 
     if args.command == "sheet":
-        out = render_proof_sheet(args.output, overwrite=args.force)
+        out = render_proof_sheet(args.output, overwrite=args.force, fit=args.fit)
         print(f"Rendered proof sheet -> {out}")
         return 0
 
     if args.command == "demo":
         out = render_demo_gif(args.output, width=args.width, height=args.height, fps=args.fps,
-                              overwrite=args.force)
+                              overwrite=args.force, fit=args.fit, hud=not args.no_hud)
         print(f"Rendered demo GIF -> {out} ({out.stat().st_size:,} bytes)")
         return 0
 

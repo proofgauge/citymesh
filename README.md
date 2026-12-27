@@ -53,6 +53,45 @@ citymesh studio --port 8765
 
 Open `http://127.0.0.1:8765/` to tweak **Preset**, **Seed**, **Grid Size**, **Building Density**, **Max Height Scale**, **Time of Day**, and **Camera Angle** with live 3D previews and one-click `.glb`, `.obj`, `.mtl`, and `.png` downloads.
 
+### Keep the full district in a still or turntable
+
+The default camera gives a close view that can crop tall towers and the front
+edge of the platform. Select **Fit entire district** in Studio or pass `--fit`
+to `render`, `sheet` or `demo` for a view of the whole model. To produce a clean
+image, clear **Show information bar** or pass `--no-hud` to `render` or `demo`.
+These settings affect the rendered images only. Mesh exports keep their
+original positions, scale and materials.
+
+For example, try a two-block-wide district with the height multiplier at
+2.5. In a new directory, run the following commands.
+
+```sh
+citymesh render --preset tokyo-shinjuku --seed 101 --grid 2 --height-scale 2.5 --width 320 --height 180 --supersample 1 -o close.png
+citymesh render --preset tokyo-shinjuku --seed 101 --grid 2 --height-scale 2.5 --width 320 --height 180 --supersample 1 --fit -o whole.png
+citymesh render --preset tokyo-shinjuku --seed 101 --grid 2 --height-scale 2.5 --width 1080 --height 1920 --supersample 1 --fit --no-hud -o portrait.png
+```
+
+In this example the tallest roof in the close view extends above the image.
+The fitted view keeps every projected mesh vertex inside the area above
+the information bar. For a given district, elevation and output size, it
+uses a single camera distance, focal length and vertical centre around
+the full 360° orbit. The calculation reserves 4% on each side before
+rasterisation. Ground shadows stop at the base in this mode. A tall, narrow
+district can leave wide side margins in a landscape image. Small previews
+use compact labels, and the bar is omitted below 144 pixels wide or 96 high.
+
+Studio previews and downloads share the selected PNG dimensions. Use
+`--supersample 1` to match Studio on the same machine. CLI stills default to
+2× supersampling. For local integrations, `/api/render` accepts `w` and `h`
+in pixels plus `fit` and `hud` as `0` or `1`. The `height` query parameter
+remains the building height multiplier. Studio accepts up to 1920 pixels
+on either side and 2,073,600 pixels in total.
+
+To check the camera over a rotation, the labels, saved GIF timing and the
+preview/download match, run `python -m pytest -q tests/test_fitted_previews.py`
+after installing the development dependencies. The optional Node.js check
+simulates a failed preview and retry.
+
 ---
 
 ## Importing into 3D Engines
@@ -81,6 +120,20 @@ export_glb(city, "oldtown.glb")
 export_obj_mtl(city, "oldtown.obj")
 render_city(city, width=960, height=600).save("oldtown.png")
 ```
+
+For a short loop without the information bar, keep the same fitted framing
+at every angle. At 24 fps, GIF rounding gives the four frames a combined
+duration of 170 ms.
+
+```python
+from citymesh import render_demo_gif
+
+render_demo_gif("orbit.gif", preset_ids=("kyoto-machiya",), frames_per_preset=4,
+                width=240, height=135, fps=24, fit=True, hud=False)
+```
+
+The Python functions `render_city`, `render_demo_gif` and `render_proof_sheet`
+all accept `fit=True`. They retain the original close camera by default.
 
 The existing CPU preview also has a bounded **structure-only** depth option:
 ```python

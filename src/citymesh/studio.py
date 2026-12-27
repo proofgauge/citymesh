@@ -59,6 +59,7 @@ STUDIO_HTML = """<!doctype html>
     cursor: pointer; text-align: center; text-decoration: none; display: inline-block;
   }
   .btn:hover { border-color: var(--accent); }
+  .btn[hidden] { display:none; }
   .btn-primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
   .btn-primary:hover { background: #0369a1; }
   .downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
@@ -77,6 +78,8 @@ STUDIO_HTML = """<!doctype html>
   }
   .stats span b { color: var(--accent); }
   a.btn:not([href]) {opacity:.5; cursor:default}
+  .check {justify-content:flex-start; align-items:center; gap:6px}
+  #renderState {font-size:13px; color:var(--muted)}
   #dlPng {grid-column:1 / -1}
   main, aside, .row input {min-width:0}
   @media(max-width:740px) {
@@ -143,6 +146,20 @@ STUDIO_HTML = """<!doctype html>
     <input id="elevation" type="range" min="15" max="65" step="1" value="31" />
   </div>
 
+  <div>
+    <label for="size">PNG preview and download</label>
+    <select id="size">
+      <option value="960x600">960 × 600</option>
+      <option value="320x180">320 × 180</option>
+      <option value="1280x720">1280 × 720</option>
+      <option value="1920x1080">1920 × 1080</option>
+      <option value="1080x1080">1080 × 1080</option>
+      <option value="1080x1920">1080 × 1920</option>
+    </select>
+    <label class="check"><input type="checkbox" id="fit"> Fit entire district</label>
+    <label class="check"><input type="checkbox" id="hud" checked> Show information bar</label>
+  </div>
+
   <div class="downloads">
     <a class="btn btn-primary" id="dlGlb">Download .GLB</a>
     <a class="btn btn-primary" id="dlPair">OBJ + MTL (.zip)</a>
@@ -154,6 +171,8 @@ STUDIO_HTML = """<!doctype html>
 
 <main>
   <img id="preview" alt="3D City Preview" />
+  <div id="renderState" role="status"></div>
+  <button class="btn" id="retry" type="button" hidden>Retry preview</button>
   <div class="stats" id="stats" role="status">Loading city mesh…</div>
 </main>
 
@@ -164,7 +183,7 @@ const el = id => document.getElementById(id);
 function queryStr() {
   const p = new URLSearchParams({
     preset: el("preset").value,
-    seed: el("seed").value,
+    seed: el("seed").valueAsNumber,
     grid: el("grid").value,
     density: el("density").value,
     height: el("height").value,
@@ -177,37 +196,66 @@ function queryStr() {
 
 let timer = null;
 let statsKey = "";
+let revision = 0;
 const downloads = {dlGlb:"export.glb", dlPair:"export.zip", dlObj:"export.obj", dlMtl:"export.mtl", dlPng:"render"};
+function previewQuery() {
+  const [w, h] = el("size").value.split("x");
+  const view = new URLSearchParams({w, h, fit: +el("fit").checked, hud: +el("hud").checked});
+  return queryStr() + "&" + view;
+}
 function scheduleRefresh() {
+  const request = ++revision;
   el("gridVal").textContent = el("grid").value + "x" + el("grid").value;
   el("densVal").textContent = Number(el("density").value).toFixed(2);
   el("heightVal").textContent = Number(el("height").value).toFixed(2) + "x";
   el("azVal").textContent = el("azimuth").value + "°";
   el("elVal").textContent = el("elevation").value + "°";
   clearTimeout(timer);
+  el("retry").hidden = true;
   // Update all destinations immediately, before the preview debounce.
   const valid = el("seed").validity.valid;
   for (const [id, route] of Object.entries(downloads)) {
     if (!valid) el(id).removeAttribute("href");
-    else el(id).href = "/api/" + route + "?" + queryStr() + (id === "dlPng" ? "&download=1" : "");
+    else el(id).href = "/api/" + route + "?" + (id === "dlPng" ? previewQuery() + "&download=1" : queryStr());
   }
   if (!valid) {
     statsKey = "";
     el("stats").textContent = "Enter an integer seed from 0 to 999999.";
+    el("renderState").textContent = "";
     el("preview").removeAttribute("src");
     return;
   }
-  timer = setTimeout(refresh, 140);
-}
-
-async function refresh() {
-  const qs = queryStr();
-  el("preview").src = "/api/render?" + qs;
-  const params = new URLSearchParams(qs);
+  el("renderState").textContent = "Updating preview…";
+  const params = new URLSearchParams(queryStr());
   params.delete("azimuth");
   params.delete("elevation");
   const key = params.toString();
-  if (key === statsKey) return;
+  if (key !== statsKey) {
+    statsKey = "";
+    el("stats").textContent = "Updating city…";
+  }
+  timer = setTimeout(() => {
+    refreshPreview(request);
+    if (key !== statsKey) refreshStats(key);
+  }, 140);
+}
+
+async function refreshPreview(request) {
+  const image = el("preview");
+  image.src = "/api/render?" + previewQuery();
+  try {
+    await image.decode();
+    if (request !== revision) return;
+    el("renderState").textContent = image.naturalWidth + " × " + image.naturalHeight + " PNG";
+  } catch {
+    if (request !== revision) return;
+    image.removeAttribute("src");
+    el("renderState").textContent = "Could not load the PNG preview.";
+    el("retry").hidden = false;
+  }
+}
+
+async function refreshStats(key) {
   statsKey = key;
   el("stats").textContent = "Updating city…";
   let st;
@@ -219,6 +267,7 @@ async function refresh() {
   } catch (error) {
     if (key === statsKey) {
       el("stats").textContent = "Could not load city. " + error.message;
+      el("retry").hidden = false;
       statsKey = "";
     }
     return;
@@ -258,7 +307,8 @@ async function init() {
     el("seed").value = Math.floor(Math.random() * 99999);
     scheduleRefresh();
   });
-  for (const id of ["seed", "grid", "density", "height", "tod", "azimuth", "elevation"]) {
+  el("retry").addEventListener("click", scheduleRefresh);
+  for (const id of ["seed", "grid", "density", "height", "tod", "azimuth", "elevation", "size", "fit", "hud"]) {
     el(id).addEventListener("input", scheduleRefresh);
   }
   sel.dispatchEvent(new Event("change"));
@@ -300,6 +350,18 @@ def _parse_params(qs: dict[str, list[str]]) -> tuple[CityParams, float | None, f
         az,
         el,
     )
+
+
+def _preview_options(qs: dict[str, list[str]]) -> tuple[int, int, bool, bool]:
+    width = int(qs.get("w", ["960"])[0])
+    height = int(qs.get("h", ["600"])[0])
+    if not (1 <= width <= 1920 and 1 <= height <= 1920 and width * height <= 1920 * 1080):
+        raise ValueError("Studio PNGs support up to 1920 pixels per side and 1920 × 1080 pixels total")
+    hud = qs.get("hud", ["1"])[0]
+    fit = qs.get("fit", ["0"])[0]
+    if hud not in ("0", "1") or fit not in ("0", "1"):
+        raise ValueError("hud and fit must be 0 or 1")
+    return width, height, hud == "1", fit == "1"
 
 
 class _StudioHandler(BaseHTTPRequestHandler):
@@ -355,6 +417,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return
         try:
             params, az, el = _parse_params(qs)
+            if parsed.path == "/api/render":
+                width, height, hud, fit = _preview_options(qs)
             city = generate_city(params)
         except Exception as exc:
             self._send(json.dumps({"error": str(exc)}).encode("utf-8"), "application/json", status=400)
@@ -377,7 +441,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/render":
-            img = render_city(city, width=960, height=600, azimuth=az, elevation=el, hud=True, supersample=1)
+            img = render_city(city, width=width, height=height, azimuth=az, elevation=el,
+                              hud=hud, fit=fit, supersample=1)
             buf = io.BytesIO()
             img.save(buf, format="PNG")
             fname = f"{city.preset.id}_s{city.stats.seed}.png" if "download" in qs else None
