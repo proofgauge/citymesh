@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import math
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .exporter import _commit
 from .generator import DECAL_MATERIALS, GROUND_MATERIALS, CityMesh, CityParams, generate_city
 from .presets import get_lighting, list_presets
 from .raster import _MAX_SCREEN_COORD, rasterize_pixel_depth, validate_structure_depth_request
@@ -42,6 +44,48 @@ def _sky_gradient(width: int, height: int, top: tuple[float, float, float], hori
     return Image.fromarray(rgb, mode="RGB")
 
 
+def _hud_height(width: int, height: int) -> int:
+    if width < 144 or height < 96:
+        return 0
+    if height < 150:
+        return 36
+    return max(46, int(min(height * 0.105, width * 0.07)))
+
+
+def _fit_orbit(
+    city: CityMesh, center: np.ndarray, distance: float, elevation: float, width: int, height: int,
+) -> tuple[float, float, float]:
+    """Return a fixed distance, focal length and vertical centre for a full orbit."""
+    lo, hi = np.asarray(city.stats.bounds_min), np.asarray(city.stats.bounds_max)
+    sine, cosine = math.sin(elevation), math.cos(elevation)
+    radius = math.hypot(hi[0] - lo[0], hi[2] - lo[2]) / 2
+    # Keep even the nearest high roof well ahead of the near plane.
+    distance = max(distance, 1.6 * (radius * cosine + (hi[1] - center[1]) * sine) + 1)
+    x_max, y_min, y_max = 0.0, math.inf, -math.inf
+    for bucket in city.primitives.values():
+        if not bucket.vertex_count:
+            continue
+        x, y, z = (bucket.positions.astype(np.float64) - center).T
+        r = np.hypot(x, z)
+        base = distance - y * sine
+        near, far = base - r * cosine, base + r * cosine
+        if not np.all(near > 0.5):
+            raise ValueError("Unable to fit the mesh within the camera bounds")
+        # A vertex traces a horizontal circle of radius r. Its projected
+        # horizontal extreme is at a tangent. Vertical extrema are at the
+        # near and far ends of that circle. Neither depends on azimuth.
+        x_max = max(x_max, float(np.max(r / np.sqrt(near * far))))
+        y_near = (y * cosine - r * sine) / near
+        y_far = (y * cosine + r * sine) / far
+        y_min = min(y_min, float(y_near.min()), float(y_far.min()))
+        y_max = max(y_max, float(y_near.max()), float(y_far.max()))
+    if not (x_max > 0 and y_max > y_min):
+        raise ValueError("A fitted view requires a nonempty district")
+    # Reserve 4% on every side of the area above the HUD.
+    focal = 0.92 * min(width / (2 * x_max), height / (y_max - y_min))
+    return float(distance), focal, (height + focal * (y_min + y_max)) * 0.5
+
+
 def render_city(
     city: CityMesh,
     *,
@@ -52,19 +96,27 @@ def render_city(
     hud: bool = True,
     supersample: int = 2,
     structure_pixel_depth: bool = False,
+    fit: bool = False,
 ) -> Image.Image:
-    """Render a CPU preview; optionally depth-test only the 3D structure layer."""
+    """Render a preview. Set fit=True to keep the mesh in view throughout a camera orbit."""
+    if type(fit) is not bool:
+        raise ValueError("fit must be a bool")
     if type(structure_pixel_depth) is not bool:
         raise ValueError("structure_pixel_depth must be a bool")
     if structure_pixel_depth:
         validate_structure_depth_request(city, width, height, supersample, azimuth, elevation)
         width, height = int(width), int(height)
+    if (type(width) is not int or type(height) is not int or min(width, height) < 1
+            or width * height > 7680 * 4320):
+        raise ValueError("Choose positive integer dimensions up to 8K total pixels")
     ss = max(1, min(2, int(supersample)))
     rw, rh = width * ss, height * ss
     lighting = get_lighting(city.time_of_day)
 
     az_deg = city.preset.camera_azimuth if azimuth is None else float(azimuth)
     el_deg = city.preset.camera_elevation if elevation is None else float(elevation)
+    if not math.isfinite(az_deg) or not math.isfinite(el_deg):
+        raise ValueError("Camera angles must be finite")
     az = math.radians(az_deg)
     el = math.radians(max(12.0, min(75.0, el_deg)))
 
@@ -74,6 +126,12 @@ def render_city(
     center = np.array([(bmin[0] + bmax[0]) * 0.5, max(2.0, bmax[1] * 0.24), (bmin[2] + bmax[2]) * 0.5], dtype=np.float32)
     span_xz = float(max(bmax[0] - bmin[0], bmax[2] - bmin[2]))
     cam_dist = span_xz * 1.24 + float(bmax[1]) * 0.48
+    focal = rw * 0.92
+    cx_img = rw * 0.5
+    cy_img = rh * 0.44
+    if fit:
+        visible_h = height - _hud_height(width, height) if hud else height
+        cam_dist, focal, cy_img = _fit_orbit(city, center, cam_dist, el, rw, visible_h * ss)
 
     cam_pos = center + np.array(
         [
@@ -97,10 +155,6 @@ def render_city(
     right /= right_len
     up = np.cross(right, fwd)
 
-    focal = rw * 0.92
-    cx_img = rw * 0.5
-    cy_img = rh * 0.44
-
     sun_dir = np.asarray(lighting.sun_dir, dtype=np.float32)
     sun_dir = sun_dir / np.linalg.norm(sun_dir)
     sun_col = np.asarray(lighting.sun_color, dtype=np.float32)
@@ -109,6 +163,9 @@ def render_city(
 
     img = _sky_gradient(rw, rh, lighting.sky_top, lighting.sky_horizon)
     draw = ImageDraw.Draw(img, "RGBA")
+    outside_deck = None
+    if fit and city.shadows and "ground" in city.primitives and sun_dir[1] > 0.15:
+        outside_deck = Image.new("1", img.size, 1)
 
     def project_points(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         rel = pts - cam_pos
@@ -192,6 +249,10 @@ def render_city(
             if structure_pixel_depth and (not np.isfinite(xy).all()
                                           or np.any(np.abs(xy) > _MAX_SCREEN_COORD)):
                 raise ValueError("structure_pixel_depth projected coordinates exceed the bounded preview")
+            if outside_deck is not None and mat_name == "ground":
+                deck = ImageDraw.Draw(outside_deck)
+                for triangle in xy.tolist():
+                    deck.polygon(triangle, fill=0)
             all_tri_xy.append(xy)
             all_tri_z.append(depth)
             all_tri_rgb.append(rgb)
@@ -234,6 +295,13 @@ def render_city(
         sz_step = -sun_dir[2] / sun_dir[1]
         alpha = int(lighting.shadow_alpha * 255)
         sh_col = (10, 12, 22, alpha)
+        shadow_draw = draw
+        if outside_deck is not None:
+            # In a fitted view the entire base is visible. A shadow may fall
+            # over another shadow or off the deck, but cannot darken the sky.
+            mask = Image.new("L", img.size)
+            shadow_draw = ImageDraw.Draw(mask)
+            sh_col = alpha
         for sf in city.shadows:
             if structure_pixel_depth:
                 cx, cz, w, d, h = map(float, (sf.cx, sf.cz, sf.w, sf.d, sf.h))
@@ -264,11 +332,13 @@ def render_city(
                                              or np.any(np.abs(py) > _MAX_SCREEN_COORD)):
                     raise ValueError("structure_pixel_depth shadow coordinates exceed the bounded preview")
                 # Draw convex shadow hull using shifted footprint + connecting quads
-                draw.polygon([(px[4], py[4]), (px[5], py[5]), (px[6], py[6]), (px[7], py[7])], fill=sh_col)
-                draw.polygon([(px[0], py[0]), (px[1], py[1]), (px[5], py[5]), (px[4], py[4])], fill=sh_col)
-                draw.polygon([(px[1], py[1]), (px[2], py[2]), (px[6], py[6]), (px[5], py[5])], fill=sh_col)
-                draw.polygon([(px[2], py[2]), (px[3], py[3]), (px[7], py[7]), (px[6], py[6])], fill=sh_col)
-                draw.polygon([(px[3], py[3]), (px[0], py[0]), (px[4], py[4]), (px[7], py[7])], fill=sh_col)
+                for face in ((4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)):
+                    shadow_draw.polygon([(px[i], py[i]) for i in face], fill=sh_col)
+        if outside_deck is not None:
+            mask.paste(0, (0, 0, rw, rh), outside_deck)
+            img.paste((10, 12, 22), (0, 0, rw, rh), mask)
+            del mask, shadow_draw
+            outside_deck = None
 
     # 3. 3D Structures (buildings, roofs, windows, neon, trees, lamps, bridges)
     struct_mats = [m for m in city.primitives if m not in GROUND_MATERIALS]
@@ -285,10 +355,12 @@ def render_city(
 
 def _draw_hud(img: Image.Image, city: CityMesh) -> None:
     w, h = img.size
+    bar_h = _hud_height(w, h)
+    if not bar_h:
+        return
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
 
-    bar_h = max(46, int(h * 0.105))
     od.rectangle([(0, h - bar_h), (w, h)], fill=(10, 13, 20, 212))
     od.line([(0, h - bar_h), (w, h - bar_h)], fill=(65, 82, 110, 180), width=1)
 
@@ -300,19 +372,56 @@ def _draw_hud(img: Image.Image, city: CityMesh) -> None:
     y_top = h - bar_h + int(bar_h * 0.14)
     y_bot = h - bar_h + int(bar_h * 0.56)
 
-    od.text((pad_x, y_top), city.preset.title, fill=(242, 246, 252, 255), font=font_title)
-    od.text((pad_x, y_bot), city.preset.subtitle, fill=(162, 176, 198, 255), font=font_sub)
-
     s = city.stats
     stat_line_1 = f"VERTS {s.vertex_count:,}   TRIS {s.triangle_count:,}   BLDGS {s.building_count}"
     stat_line_2 = f"SEED {s.seed}   GRID {s.grid_size}x{s.grid_size}   {city.time_of_day.upper()}   MIT · GLB+OBJ"
 
-    bb1 = od.textbbox((0, 0), stat_line_1, font=font_stat)
-    bb2 = od.textbbox((0, 0), stat_line_2, font=font_sub)
-    od.text((w - pad_x - (bb1[2] - bb1[0]), y_top + 1), stat_line_1, fill=(116, 216, 255, 255), font=font_stat)
-    od.text((w - pad_x - (bb2[2] - bb2[0]), y_bot), stat_line_2, fill=(182, 196, 214, 255), font=font_sub)
+    def span(text, font):
+        box = od.textbbox((0, 0), text, font=font)
+        return box[2] - box[0]
+
+    available = w - 2 * pad_x
+    title, subtitle = city.preset.title, city.preset.subtitle
+    # Measure both columns with the actual font. Compact labels must still
+    # fit when the system falls back to a fixed-size bitmap font.
+    for size in range(max(13, int(bar_h * 0.34)) - 1, 8, -1):
+        if span(title, font_title) <= available:
+            break
+        font_title = _load_font(size, bold=True)
+    if span(title, font_title) + 12 + span(stat_line_1, font_stat) > available:
+        stat_line_1 = f"{s.building_count} BLDGS"
+    if span(subtitle, font_sub) + 12 + span(stat_line_2, font_sub) > available:
+        subtitle = f"SEED {s.seed}   GRID {s.grid_size}x{s.grid_size}   {city.time_of_day.upper()}"
+        stat_line_2 = "MIT · GLB+OBJ"
+    if span(subtitle, font_sub) > available:
+        subtitle = f"SEED {s.seed}"
+    for left, right, y, lf, rf, lc, rc, offset in (
+        (title, stat_line_1, y_top, font_title, font_stat, (242, 246, 252), (116, 216, 255), 1),
+        (subtitle, stat_line_2, y_bot, font_sub, font_sub, (162, 176, 198), (182, 196, 214), 0),
+    ):
+        left_w, right_w = span(left, lf), span(right, rf)
+        if left_w <= available:
+            od.text((pad_x, y), left, fill=(*lc, 255), font=lf)
+        if left_w + 12 + right_w <= available:
+            od.text((w - pad_x - right_w, y + offset), right, fill=(*rc, 255), font=rf)
 
     img.paste(Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB"))
+
+
+def _preview_path(path: str | Path, ext: str, overwrite: bool) -> Path:
+    out = Path(path)
+    if out.suffix.lower() != ext or out.is_symlink() or (out.exists() and not out.is_file()):
+        raise ValueError(f"Expected a regular {ext} file")
+    if not overwrite and out.exists():
+        raise FileExistsError(f"{out} already exists. Use --force to replace it.")
+    return out
+
+
+def _save_preview(out: Path, img: Image.Image, overwrite: bool, **options) -> Path:
+    encoded = io.BytesIO()
+    img.save(encoded, format=out.suffix[1:].upper(), **options)
+    _commit({out: encoded.getvalue()}, overwrite)
+    return out
 
 
 def render_proof_sheet(
@@ -320,8 +429,14 @@ def render_proof_sheet(
     *,
     tile_width: int = 620,
     tile_height: int = 410,
+    overwrite: bool = True,
+    fit: bool = False,
 ) -> Path:
     """Render a 3x2 comparison proof sheet covering all 6 architectural district presets."""
+    out = _preview_path(output_path, ".png", overwrite)
+    if (type(tile_width) is not int or type(tile_height) is not int or min(tile_width, tile_height) < 1
+            or tile_width * tile_height > 7680 * 4320):
+        raise ValueError("Choose positive integer tile dimensions up to 8K total pixels")
     presets = list_presets()
     cols, rows = 3, 2
     gap = 18
@@ -345,16 +460,13 @@ def render_proof_sheet(
     for idx, preset in enumerate(presets):
         r, c = divmod(idx, cols)
         city = generate_city(CityParams(preset=preset.id))
-        tile = render_city(city, width=tile_width, height=tile_height, hud=True, supersample=2)
+        tile = render_city(city, width=tile_width, height=tile_height, hud=True, supersample=2, fit=fit)
         x = gap + c * (tile_width + gap)
         y = header_h + gap + r * (tile_height + gap)
         canvas.paste(tile, (x, y))
         draw.rectangle([(x, y), (x + tile_width - 1, y + tile_height - 1)], outline=(52, 66, 90), width=1)
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out, format="PNG", optimize=True)
-    return out
+    return _save_preview(out, canvas, overwrite, optimize=True)
 
 
 def render_demo_gif(
@@ -364,6 +476,9 @@ def render_demo_gif(
     height: int = 270,
     fps: int = 10,
     frames_per_preset: int = 12,
+    overwrite: bool = True,
+    hud: bool = True,
+    fit: bool = False,
     preset_ids: tuple[str, ...] = (
         "tokyo-shinjuku",
         "kyoto-machiya",
@@ -372,6 +487,11 @@ def render_demo_gif(
     ),
 ) -> Path:
     """Render a smooth 3D turntable GIF cycling across featured districts."""
+    out = _preview_path(output_path, ".gif", overwrite)
+    if not preset_ids or type(frames_per_preset) is not int or frames_per_preset < 1:
+        raise ValueError("The demo requires a preset and at least one frame")
+    if type(fps) is not int or not 1 <= fps <= 100:
+        raise ValueError("Choose an integer frame rate from 1 to 100")
     frames: list[Image.Image] = []
     for pid in preset_ids:
         city = generate_city(CityParams(preset=pid))
@@ -384,19 +504,13 @@ def render_demo_gif(
                 height=height,
                 azimuth=az,
                 elevation=city.preset.camera_elevation,
-                hud=True,
+                hud=hud,
+                fit=fit,
                 supersample=1,
             )
             frames.append(frame.convert("P", palette=Image.Palette.ADAPTIVE, colors=192))
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    frames[0].save(
-        out,
-        save_all=True,
-        append_images=frames[1:],
-        duration=int(1000 / max(1, fps)),
-        loop=0,
-        optimize=True,
-    )
-    return out
+    ticks = [(100 * i + fps // 2) // fps for i in range(len(frames) + 1)]
+    delays = [10 * (b - a) for a, b in zip(ticks[:-1], ticks[1:], strict=True)]
+    return _save_preview(out, frames[0], overwrite, save_all=True, append_images=frames[1:],
+                         duration=delays, loop=0, optimize=True)

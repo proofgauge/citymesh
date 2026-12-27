@@ -4,9 +4,8 @@ import struct
 import numpy as np
 import pytest
 
-from citymesh import CityParams, generate_city, get_preset
+from citymesh import CityParams, generate_city, generator, get_preset
 from citymesh.exporter import build_glb_bytes, validate_glb
-from citymesh import generator
 
 
 def _assert_roof_support(roof, accent, expected_top):

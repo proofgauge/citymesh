@@ -33,7 +33,7 @@ def make_simple():
     mb.add_window_bands(0.0, 0.0, 0.3, 6.0, 5.0, 10.0, 'window_lit')
     buckets = mb.build_buckets(p.palette)
     pts = np.concatenate([b.positions for b in buckets.values()])
-    st = CityStats(p.id, 101, 1, sum((b.vertex_count for b in buckets.values())), sum((b.triangle_count for b in buckets.values())), 1, 0, 0, 1, tuple(pts.min(0).tolist()), tuple(pts.max(0).tolist()))
+    st = CityStats(p.id, 101, 1, sum(b.vertex_count for b in buckets.values()), sum(b.triangle_count for b in buckets.values()), 1, 0, 0, 1, tuple(pts.min(0).tolist()), tuple(pts.max(0).tolist()))
     return CityMesh(p, CityParams(preset=p.id, seed=101), p.default_time, dict(p.palette), buckets, [ShadowFootprint(0.0, 0.0, 6.0, 5.0, 10.0)], st)
 
 
@@ -76,7 +76,7 @@ def make_actual_block():
     ground = mb.build_buckets(p.palette)
     buckets = {**ground, **buckets}
     pts = np.concatenate([b.positions for b in buckets.values()])
-    st = replace(city.stats, grid_size=1, block_count=1, building_count=4, vertex_count=sum((b.vertex_count for b in buckets.values())), triangle_count=sum((b.triangle_count for b in buckets.values())), bounds_min=tuple(pts.min(0).tolist()), bounds_max=tuple(pts.max(0).tolist()))
+    st = replace(city.stats, grid_size=1, block_count=1, building_count=4, vertex_count=sum(b.vertex_count for b in buckets.values()), triangle_count=sum(b.triangle_count for b in buckets.values()), bounds_min=tuple(pts.min(0).tolist()), bounds_max=tuple(pts.max(0).tolist()))
     shadows = [x for r0 in chosen for x in city.shadows[r0[3]:r0[4]]]
     return (replace(city, primitives=buckets, stats=st, shadows=shadows), city)
 
@@ -146,7 +146,7 @@ def measure(city, desc, W, H, az, el, ss):
     drawer = ImageDraw.Draw(label_old, 'RGBA')
     order = np.argsort(-d['mean'], kind='mergesort')
     for i in order:
-        drawer.polygon(d['p'][i].ravel().tolist(), fill=tuple((int(x) for x in c[i])) + (255,))
+        drawer.polygon(d['p'][i].ravel().tolist(), fill=tuple(int(x) for x in c[i]) + (255,))
     label_old = np.asarray(label_old)
     win_only = np.asarray(raster.rasterize_pixel_depth(bg, d['p'][wins], d['z'][wins], d['mean'][wins], c[wins]))[:, :, 1] > 0
     truewin = label_new[:, :, 1] > 0
